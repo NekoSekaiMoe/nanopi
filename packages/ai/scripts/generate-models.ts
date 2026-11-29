@@ -2082,9 +2082,9 @@ function processBasetenModels(provider: ModelsDevProvider | undefined): Model<Ap
 
 		const reasoning = model.reasoning === true;
 		const reasoningOptions = model.reasoning_options ?? [];
-		const isGlm52 = modelId === "zai-org/GLM-5.2" || modelId === "zai-org/GLM-5.2-Fast";
-		const supportsToggle = reasoningOptions.some((option) => option.type === "toggle") || isGlm52;
-		const supportsEffort = reasoningOptions.some((option) => option.type === "effort") || isGlm52;
+		const isTextOnlyGlm = modelId === "zai-org/GLM-5.2" || modelId === "zai-org/GLM-5.3" || modelId === "zai-org/GLM-5.3-Fast";
+		const supportsToggle = isTextOnlyGlm || reasoningOptions.some((option) => option.type === "toggle");
+		const supportsEffort = isTextOnlyGlm || reasoningOptions.some((option) => option.type === "effort");
 		const compat =
 			supportsToggle && supportsEffort
 				? toggleReasoningEffortCompat
@@ -2093,13 +2093,13 @@ function processBasetenModels(provider: ModelsDevProvider | undefined): Model<Ap
 					: supportsEffort
 						? reasoningEffortCompat
 						: baseCompat;
-		const thinkingLevelMap = isGlm52
+		const thinkingLevelMap = isTextOnlyGlm
 			? glm52ThinkingLevelMap
 			: supportsToggle
 				? toggleThinkingLevelMap
 				: getEffortThinkingLevelMap(reasoningOptions);
-		// Baseten's GLM-5.2 endpoints are text-only despite models.dev reporting image input.
-		const supportsImageInput = !isGlm52 && model.modalities?.input?.includes("image");
+		// Baseten's GLM endpoints are text-only despite models.dev reporting image input.
+		const supportsImageInput = !isTextOnlyGlm && model.modalities?.input?.includes("image");
 
 		models.push({
 			id: modelId,
