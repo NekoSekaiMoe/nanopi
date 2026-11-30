@@ -11,7 +11,7 @@ import {
 	type StdioPipe,
 } from "node:child_process";
 import type { Readable } from "node:stream";
-import crossSpawn from "cross-spawn";
+import { spawn as crossSpawn, spawnSync as crossSpawnSync } from "cross-spawn";
 
 const EXIT_STDIO_GRACE_MS = 100;
 
@@ -30,9 +30,7 @@ export function spawnProcessSync(
 	args: string[],
 	options: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
-	return process.platform === "win32"
-		? crossSpawn.sync(command, args, options)
-		: nodeSpawnSync(command, args, options);
+	return process.platform === "win32" ? crossSpawnSync(command, args, options) : nodeSpawnSync(command, args, options);
 }
 
 /**
