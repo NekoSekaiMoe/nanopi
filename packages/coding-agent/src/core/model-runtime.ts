@@ -486,6 +486,11 @@ export class ModelRuntime implements Models {
 		return this.models.getProvider(providerId);
 	}
 
+	/** Provider ids declared in models.json, i.e. user-defined endpoints and models. */
+	getConfigProviderIds(): readonly string[] {
+		return this.config.getProviderIds();
+	}
+
 	getModels(providerId?: string): readonly Model<Api>[] {
 		return this.models.getModels(providerId);
 	}

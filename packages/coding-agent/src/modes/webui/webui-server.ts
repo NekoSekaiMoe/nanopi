@@ -127,6 +127,8 @@ interface WebuiModelInfo {
 	effort_levels: string[];
 	/** False for a catalog model whose provider has no usable credential, e.g. a models.json entry with no key. */
 	available: boolean;
+	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
+	is_custom: boolean;
 }
 
 interface WebuiSessionMeta {
@@ -2008,6 +2010,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		function modelInfos(models: Model<any>[], defaultKey: string): WebuiModelInfo[] {
 			const current = session.model;
 			const authenticated = authenticatedProviders();
+			const custom = new Set(services.modelRuntime.getConfigProviderIds());
 			return models.map((model) => {
 				const key = modelKey(model);
 				const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
@@ -2023,6 +2026,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					reasoning_effort: effective ?? (levels.length > 0 ? null : "off"),
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
+					is_custom: custom.has(model.provider),
 				};
 			});
 		}
@@ -2614,49 +2618,56 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				timer.unref?.();
 			};
 			void services.modelRuntime
-				.login(providerId, "oauth", {
-					signal: controller.signal,
-					prompt: (prompt) =>
-						new Promise<string>((resolve, reject) => {
-							if (prompt.signal?.aborted) {
-								reject(new Error("login prompt cancelled"));
-								return;
+				.login(
+					providerId,
+					"oauth",
+					{
+						signal: controller.signal,
+						prompt: (prompt) =>
+							new Promise<string>((resolve, reject) => {
+								if (prompt.signal?.aborted) {
+									reject(new Error("login prompt cancelled"));
+									return;
+								}
+								flow.prompt = {
+									type: prompt.type,
+									message: prompt.message,
+									...("placeholder" in prompt && prompt.placeholder
+										? { placeholder: prompt.placeholder }
+										: {}),
+									...("options" in prompt
+										? { options: prompt.options.map((option) => ({ id: option.id, label: option.label })) }
+										: {}),
+								};
+								// A provider that races the prompt against its own callback aborts the
+								// prompt when the browser wins; the flow keeps running.
+								const onPromptAbort = () => reject(new Error("login prompt cancelled"));
+								prompt.signal?.addEventListener("abort", onPromptAbort, { once: true });
+								flow.answer = (value) => {
+									prompt.signal?.removeEventListener("abort", onPromptAbort);
+									flow.answer = undefined;
+									flow.prompt = undefined;
+									resolve(value);
+								};
+							}),
+						notify: (event) => {
+							if (event.type === "auth_url") {
+								flow.url = event.url;
+								if (event.instructions) flow.info = event.instructions;
 							}
-							flow.prompt = {
-								type: prompt.type,
-								message: prompt.message,
-								...("placeholder" in prompt && prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
-								...("options" in prompt
-									? { options: prompt.options.map((option) => ({ id: option.id, label: option.label })) }
-									: {}),
-							};
-							// A provider that races the prompt against its own callback aborts the
-							// prompt when the browser wins; the flow keeps running.
-							const onPromptAbort = () => reject(new Error("login prompt cancelled"));
-							prompt.signal?.addEventListener("abort", onPromptAbort, { once: true });
-							flow.answer = (value) => {
-								prompt.signal?.removeEventListener("abort", onPromptAbort);
-								flow.answer = undefined;
-								flow.prompt = undefined;
-								resolve(value);
-							};
-						}),
-					notify: (event) => {
-						if (event.type === "auth_url") {
-							flow.url = event.url;
-							if (event.instructions) flow.info = event.instructions;
-						}
-						if (event.type === "device_code") {
-							flow.deviceCode = { userCode: event.userCode, verificationUri: event.verificationUri };
-							flow.url = event.verificationUri;
-						}
-						if (event.type === "info") {
-							flow.info = event.message;
-							if (event.links?.[0]) flow.url = event.links[0].url;
-						}
-						if (event.type === "progress") flow.info = event.message;
+							if (event.type === "device_code") {
+								flow.deviceCode = { userCode: event.userCode, verificationUri: event.verificationUri };
+								flow.url = event.verificationUri;
+							}
+							if (event.type === "info") {
+								flow.info = event.message;
+								if (event.links?.[0]) flow.url = event.links[0].url;
+							}
+							if (event.type === "progress") flow.info = event.message;
+						},
 					},
-				})
+					{ getDeviceId: () => services.settingsManager.getOrCreateDeviceId() },
+				)
 				.then(() => settle({ status: "done", info: undefined }))
 				.catch((error: unknown) => {
 					if (controller.signal.aborted) {

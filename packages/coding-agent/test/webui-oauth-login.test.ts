@@ -39,7 +39,11 @@ let previousAgentDir: string | undefined;
 let previousOffline: string | undefined;
 
 /** What the last /extra/oauth/login started, so a case can assert on it. */
-const seen: { signal: AbortSignal | undefined; logins: number } = { signal: undefined, logins: 0 };
+const seen: { signal: AbortSignal | undefined; logins: number; deviceIds: string[] } = {
+	signal: undefined,
+	logins: 0,
+	deviceIds: [],
+};
 
 function credential(): OAuthCredential {
 	return { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 3_600_000 };
@@ -70,9 +74,11 @@ function oauthProvider() {
 			oauth: {
 				name: "Faux Subscription",
 				loginLabel: "Sign in with Faux",
-				async login(interaction) {
+				async login(interaction, options) {
 					seen.logins++;
 					seen.signal = interaction.signal;
+					const deviceId = options?.getDeviceId?.();
+					if (deviceId) seen.deviceIds.push(deviceId);
 					interaction.notify({
 						type: "auth_url",
 						url: "https://example.invalid/authorize",
@@ -208,6 +214,7 @@ beforeEach(async () => {
 	await mkdir(agentDir, { recursive: true });
 	seen.signal = undefined;
 	seen.logins = 0;
+	seen.deviceIds = [];
 	await startWebui();
 }, 40_000);
 
@@ -256,6 +263,22 @@ describe("webui oauth login", () => {
 		expect(config.body.oauth_providers.find((entry: any) => entry.id === PROVIDER).logged_in).toBe(true);
 		const models = await api("/models");
 		expect(models.body.some((model: any) => model.provider_type === PROVIDER)).toBe(true);
+	}, 40_000);
+
+	it("supplies a stable device ID to the login flow", async () => {
+		const first = await post("/extra/oauth/login", { provider: PROVIDER });
+		await waitForStatus(first.body.flow_id, (status) => status.prompt?.type === "select");
+		await post("/extra/oauth/cancel", { flow: first.body.flow_id });
+		await waitForStatus(first.body.flow_id, (status) => status.status === "error");
+
+		const second = await post("/extra/oauth/login", { provider: PROVIDER });
+		await waitForStatus(second.body.flow_id, (status) => status.prompt?.type === "select");
+		await post("/extra/oauth/prompt", { flow: second.body.flow_id, value: "browser" });
+		await waitForStatus(second.body.flow_id, (status) => status.status === "done");
+
+		expect(seen.deviceIds).toHaveLength(2);
+		expect(seen.deviceIds[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+		expect(seen.deviceIds[1]).toBe(seen.deviceIds[0]);
 	}, 40_000);
 
 	it("reuses the pending flow instead of starting a second login", async () => {

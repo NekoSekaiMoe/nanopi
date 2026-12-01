@@ -1,0 +1,77 @@
+# Agent Note: pnpm check follows retired model IDs into current catalog
+
+Status: implemented
+
+Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921
+
+Related: [Baseten GLM text-only fix](2026-11-29-baseten-glm-text-only-follows-catalog.md), [Qwen token plan effort drift](2026-11-29-qwen-token-plan-deepseek-low-effort-drift.md)
+
+## Problem
+
+A fresh checkout regenerates `packages/ai/src/models.generated.ts` and the per-provider
+`*.models.ts` shards from live upstream catalogs (models.dev, OpenRouter, Groq, NVIDIA). The
+generator drops retired model IDs, so `getBuiltinModel` / `getModel` lose those keys from their
+literal union. `tsc --noEmit` (via `pnpm check` -> `pnpm run typecheck`) then failed with 57
+`TS2345` errors: tests and one SDK example still called `getModel` with IDs that no longer exist
+in the generated catalog.
+
+The retired IDs and their replacements:
+
+- `anthropic:claude-sonnet-4-5` (53 sites): budget-based reasoning tests keep their semantics by
+  moving to `claude-opus-4-5` (also budget-based, no `forceAdaptiveThinking`); generic usages move
+  to `claude-sonnet-4-6`. Non-catalog string references such as the large-session fixture, mock
+  model objects, and Bedrock IDs are left untouched. Two `providers.test.ts` capability assertions
+  (`mid-conversation system messages` and `in-context compaction` unsupported lists) were missed
+  in the first pass: they use `claude-sonnet-4-5` indirectly through a typed `[provider, modelId]`
+  tuple, so `tsc` accepted them but `getModel` returned `undefined` at runtime and vitest failed
+  with `.toHaveProperty() ... got undefined`. Both are retargeted to `claude-sonnet-4-6` as well.
+  `packages/coding-agent/test/cache-warmer.test.ts` also failed at runtime: its `budgetModel`
+  was retargeted to `claude-sonnet-4-6` in the first pass, but that model uses adaptive thinking
+  (`forceAdaptiveThinking: true`) and is replayable, so the test's "budget-based is not replayable"
+  assertions broke. It now uses `claude-opus-4-5`, the current budget-based model that preserves
+  the original semantics.
+- `google-vertex:gemini-2.5-flash` and `google:gemini-2.5-flash`: the former is gone from the
+  Vertex catalog, so that Vertex E2E moves to `gemini-3.5-flash`. The Google provider still ships
+  `gemini-2.5-flash`, so its E2E is unchanged.
+- `groq:qwen/qwen3.6-27b`: replaced by `qwen/qwen3.8-27b` in both the test and the generator's
+  `applyThinkingLevelMetadata` override; otherwise the override would silently stop applying.
+- `zai-coding-cn:glm-4.6v`: the China Coding Plan catalog no longer carries it, so the catalog
+  coverage test moves to `glm-5.3-flash` with its current metadata. The zero-cost test now checks
+  `zai:glm-5.3-highspeed` plus `zai-coding-cn:glm-5.4`, since `glm-5.3-highspeed` only survives on
+  the international provider.
+
+## Decision
+
+Retarget every stale typed `getModel` / `getBuiltinModel` call to a currently generated ID that
+matches the original test's purpose. Where a test pinned a behavior (budget-based thinking, Groq
+reasoning mapping, zero-cost coding-plan model), the replacement is chosen to preserve that
+behavior rather than just being the nearest name. Generator overrides that name a retired ID are
+retargeted in the same change so the override continues to apply. Plain strings that are not
+catalog lookups (fixtures, literal model IDs in assertions about unrelated behavior, Bedrock ARNs)
+are left alone.
+
+## Alternatives considered
+
+- **Hand-add retired entries back to the generator**: rejected. The repo's catalog policy is to
+  skip deprecated models.dev entries and retarget stale references to current IDs; a hand-added
+  entry would freeze metadata upstream has retired and drift again on the next removal.
+- **Cast IDs to `string` / loosen `getBuiltinModel` typing**: rejected. The typed union is exactly
+  what catches catalog drift at type-check time; weakening it would turn a loud failure into an
+  `undefined` model at runtime.
+- **Delete the affected tests**: rejected. They cover real behavior (thinking payloads, response
+  IDs, compaction, reasoning-level mapping) that still needs regression coverage.
+- **Replace `claude-sonnet-4-5` only in the failing lines**: rejected where a label or assertion is
+  tied to the returned model; those strings are updated with the call so the tests do not assert a
+  stale ID. Strings that are independent of the catalog lookup are left untouched to keep the diff
+  scoped to the failure.
+
+## Consequences
+
+- `pnpm check` passes on a fresh checkout: type checking sees only generated IDs, so no `TS2345`
+  from retired model names. Vitest passes too: `providers.test.ts` no longer dereferences a
+  missing model from the retargeted capability tuples.
+- E2E coverage that needs credentials still skips without API keys, but the selected IDs now exist
+  in the generated catalogs; budget-based thinking and Groq Qwen reasoning-override coverage are
+  preserved on models that still ship those behaviors.
+- Future upstream removals will fail `pnpm run typecheck` the same way and require another
+  retarget; this note records the current mapping and the rule for choosing replacements.
