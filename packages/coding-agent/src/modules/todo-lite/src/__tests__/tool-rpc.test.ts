@@ -298,11 +298,23 @@ function makeStatusRecorder() {
 	};
 }
 
+/** 记录 setWidget("todo", …) 的原始值，按顺序保留。 */
+function makeWidgetRecorder() {
+	const calls: Array<{ key: string; content: unknown }> = [];
+	return {
+		calls,
+		setWidget: (key: string, content: unknown) => {
+			calls.push({ key, content });
+		},
+	};
+}
+
 /** 走真实工厂入口注册全部 tool/command/event，返回捕获的 handler 与撤销函数。 */
 function setupFactory() {
 	const tool = { current: undefined as RegisteredTool | undefined };
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 	const status = makeStatusRecorder();
+	const widget = makeWidgetRecorder();
 	const pi = {
 		registerTool(t: RegisteredTool) {
 			tool.current = t;
@@ -316,11 +328,14 @@ function setupFactory() {
 	};
 	todoModule(pi as unknown as ModuleApi);
 	if (!tool.current) throw new Error("factory did not register the todo tool");
-	return { tool: tool.current, handlers, status };
+	return { tool: tool.current, handlers, status, widget };
 }
 
 /** 工厂注册的 handler 需要的 ctx：ui（theme/setStatus/setWidget）+ sessionManager。 */
-function makeFactoryCtx(status: ReturnType<typeof makeStatusRecorder>) {
+function makeFactoryCtx(
+	status: ReturnType<typeof makeStatusRecorder>,
+	widget?: ReturnType<typeof makeWidgetRecorder>,
+) {
 	return {
 		mode: "tui" as const,
 		hasUI: true,
@@ -328,7 +343,7 @@ function makeFactoryCtx(status: ReturnType<typeof makeStatusRecorder>) {
 		ui: {
 			theme: stubTheme,
 			setStatus: status.setStatus,
-			setWidget: () => {},
+			setWidget: widget?.setWidget ?? (() => {}),
 		},
 	};
 }
@@ -368,5 +383,37 @@ describe("todo does not write the composer corner (issue #17)", () => {
 		// 有三条 pending，旧实现会写 "📋 3 pending"
 		expect(writes.length).toBeGreaterThan(0);
 		expect(writes.filter((w) => w.text !== undefined && w.text !== "")).toEqual([]);
+	});
+});
+
+
+// ── TUI 下不重复显示 plan widget（issue #930） ──
+
+describe("todo keeps a single step display in TUI (issue #930)", () => {
+	it("clears the todo widget on every refresh while a plan exists", async () => {
+		const { tool, handlers, status, widget } = setupFactory();
+		const ctx = makeFactoryCtx(status, widget);
+
+		await tool.execute("id", { action: "add", texts: ["checked", "running", "pending"] }, undefined, undefined, ctx);
+		await tool.execute("id", { action: "update", updates: [{ id: 1, status: "completed" }] }, undefined, undefined, ctx);
+		const sessionStart = handlers.get("session_start");
+		expect(sessionStart).toBeDefined();
+		await sessionStart!(undefined, ctx);
+
+		const writes = widget.calls.filter((c) => c.key === "todo");
+		expect(writes.length).toBeGreaterThan(0);
+		expect(writes.every((w) => w.content === undefined)).toBe(true);
+	});
+
+	it("still renders the widget outside TUI", async () => {
+		const { tool, status, widget } = setupFactory();
+		const ctx = {
+			...makeFactoryCtx(status, widget),
+			mode: "rpc" as const,
+		};
+		await tool.execute("id", { action: "add", texts: ["a", "b"] }, undefined, undefined, ctx);
+		const writes = widget.calls.filter((c) => c.key === "todo");
+		expect(writes.length).toBeGreaterThan(0);
+		expect(writes.at(-1)?.content).toBeDefined();
 	});
 });

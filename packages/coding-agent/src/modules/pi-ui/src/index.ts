@@ -55,7 +55,6 @@
 
 import type {
   ModuleApi,
-  ModuleUIContext,
   ModuleCommandsSurface,
   ModuleEventsSurface,
   ModuleToolsSurface,
@@ -81,18 +80,6 @@ import {
 } from "./subagent-viewer.ts";
 import { installThinkingDisplay } from "./thinking.ts";
 import { captureTerminalWidth, installWorking } from "./working.ts";
-
-/**
- * The todo extension renders its plan as a widget above the editor
- * (`setWidget("todo", …)`). pi-ui carries that plan into the Working line, so
- * the duplicate panel is cleared once through `redrawWidget`: the host keeps
- * that write on record and replays it after it rebuilds its widget table, so
- * the panel stays gone across /new, /resume, /fork and /reload without pi-ui
- * wrapping setWidget or watching session events.
- */
-function suppressTodoWidget(ui: ModuleUIContext): void {
-  ui.redrawWidget("todo", undefined);
-}
 
 export default function (pi: ModuleEventsSurface &
   ModuleToolsSurface &
@@ -165,7 +152,6 @@ export default function (pi: ModuleEventsSurface &
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
     installSectionHeadingStyle(pi, ctx.ui.theme);
-    suppressTodoWidget(ctx.ui);
     skinSubagentWidget(ctx.ui);
     installFooter(ctx);
     // The working row is one line inside the editor frame, so it needs the
