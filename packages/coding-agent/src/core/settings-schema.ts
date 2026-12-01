@@ -390,6 +390,13 @@ export const SettingsSchema = Type.Object(
 							default: SETTINGS_DEFAULTS.modules.hotReload,
 						}),
 					),
+					enabled: Type.Optional(
+						Type.Record(Type.String(), Type.Boolean(), {
+							description:
+								"Per-module switches keyed by module name. A false entry skips that built-in or disk module at startup; missing entries stay enabled. `--modules` still narrows the set, and cannot enable a module named here.",
+							default: {},
+						}),
+					),
 				},
 				{ additionalProperties: true },
 			),

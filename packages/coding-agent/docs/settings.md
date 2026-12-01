@@ -57,6 +57,29 @@ A runtime reload enables tools newly added to `defaultTools`. It does not disabl
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `nanopi --tools +grep`. On a runtime reload, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
+### Modules
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `modules.hotReload` | boolean | `false` | Watch disk-module directories and reload changed files at idle. Global setting only. |
+| `modules.enabled` | object | All modules | Per-module switches keyed by module name. `false` skips a built-in or disk module at startup; missing entries stay enabled. |
+
+For example, this keeps LSP and subagents out of every session without changing the binary:
+
+```json
+{
+  "modules": {
+    "enabled": {
+      "pi-lsp-mini": false,
+      "pi-subagent-mini": false,
+      "todo-lite": false
+    }
+  }
+}
+```
+
+`--modules` narrows the build's set for one run and cannot enable a module that this setting disables. A project-local `false` survives project trust; disabling a module removes its tools and commands for that session. See [Modules](modules.md) for the built-in names.
+
 ## Sessions and context
 
 | Setting | Type | Default | Description |
