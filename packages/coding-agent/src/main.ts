@@ -737,7 +737,6 @@ export async function main(args: string[], options?: MainOptions) {
 	const builtinModules = requestedModules
 		? enabledModules().filter((module) => requestedModules.has(module.name))
 		: enabledModules();
-	const modules = [...builtinModules, ...(options?.modules ?? [])];
 	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.NANOPI_OFFLINE);
 	if (offlineMode) {
 		process.env.NANOPI_OFFLINE = "1";
@@ -940,6 +939,11 @@ export async function main(args: string[], options?: MainOptions) {
 				parsed.projectTrustOverride ??
 				(!hasTrustRequiringResources || trustStore.get(cwd) === true));
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		// Read the switch here, not once at startup: a resumed session can run in
+		// another project, whose trusted settings must decide its module set.
+		const disabledModules = Object.entries(runtimeSettingsManager.getSettings().modules?.enabled ?? {})
+			.filter(([, enabled]) => enabled === false)
+			.map(([name]) => name);
 		// The flags are an override on top of settings.json, so `--hot` turns the
 		// watcher on for this run only and `--no-hot` turns it off the same way.
 		if (parsed.hot !== undefined || parsed.noHot !== undefined) {
@@ -976,7 +980,8 @@ export async function main(args: string[], options?: MainOptions) {
 					}
 				: undefined,
 			resourceLoaderOptions: {
-				modules,
+				modules: [...builtinModules, ...(options?.modules ?? [])],
+				disabledModules: [...disabledModules],
 				additionalSkillPaths: resolvedSkillPaths,
 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
 				noSkills: parsed.noSkills,
