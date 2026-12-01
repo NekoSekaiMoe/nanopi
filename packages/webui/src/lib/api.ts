@@ -101,6 +101,8 @@ export interface ModelInfo {
 	available: boolean;
 	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
 	is_custom: boolean;
+	/** Prompt budget for the context meter, when the catalog knows it. */
+	context_window?: number;
 }
 
 export async function getModels(): Promise<ModelInfo[]> {
@@ -251,6 +253,14 @@ export interface TurnUsage {
 	context: number;
 }
 
+/** One segment of the context meter; colors and labels come from the daemon. */
+export interface ContextSegment {
+	key: string;
+	label: string;
+	tokens: number;
+	color: string;
+}
+
 /** Session usage summed over the transcript the same way the live session does. */
 export interface SessionStats {
 	input: number;
@@ -258,6 +268,13 @@ export interface SessionStats {
 	cache_read: number;
 	cache_write: number;
 	cost: number;
+	/** Live model context estimate; absent when restored from a compacted transcript. */
+	context_usage?: {
+		tokens: number | null;
+		context_window: number;
+		percent: number | null;
+		breakdown?: ContextSegment[];
+	};
 }
 
 export interface SessionMessage {

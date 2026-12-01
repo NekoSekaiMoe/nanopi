@@ -256,6 +256,7 @@ const EN: Record<string, string> = {
 	"输入": "input",
 	"输出": "output",
 	"上下文": "context",
+	"上下文使用率": "context usage",
 	"缓存": "cache",
 	"tokens": "tokens",
 	"本轮": "Turn",

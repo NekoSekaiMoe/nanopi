@@ -9,6 +9,7 @@ import { PlanCard } from "@/components/plan-card";
 import { UserInputCard } from "@/components/user-input-card";
 import type {
 	ApprovalMode,
+	ContextSegment,
 	ImageData,
 	ModelInfo,
 	PlanItem,
@@ -26,7 +27,7 @@ import type {
 	TurnError,
 	UiMessage,
 } from "@/lib/use-chat";
-import { cacheHitRate, cn, formatCost, formatDuration, formatTokens } from "@/lib/utils";
+import { cacheHitRate, cn, contextSegmentWidths, formatCost, formatDuration, formatTokens } from "@/lib/utils";
 import { getLocale, t } from "@/lib/i18n";
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -213,10 +214,6 @@ export function ChatPane({
 							</Banner>
 						) : null}
 
-						<PlanCard items={plan} streaming={streaming} />
-
-						<UsageDock stats={stats} unavailable={statsUnavailable} cost={lastCost} streaming={streaming} />
-
 						{permission ? (
 							<PermissionCard
 								key={`${permission.callId}-${permission.toolName}`}
@@ -257,6 +254,17 @@ export function ChatPane({
 							onSheetOpen={() => onModelSheet(!modelSheetOpen)}
 							docked={!welcome}
 						/>
+
+						<ContextMeter
+							stats={stats}
+							unavailable={statsUnavailable}
+							cost={lastCost}
+							streaming={streaming}
+							model={currentModel}
+						/>
+
+						<PlanCard items={plan} streaming={streaming} />
+
 						<p className="pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] text-center text-caption text-muted-foreground max-md:hidden">
 							{t("NanoPi 可能会出错，请核对重要信息。")}
 						</p>
@@ -269,60 +277,115 @@ export function ChatPane({
 }
 
 /**
- * The session's running total, docked one line above the composer.
+ * Context meter under the composer, modeled on Memoh's usage card.
  *
- * Every number here was already on hand: the transcript sums it
- * (`SessionStats`) and the turn's own settlement reports the rest. What was
- * missing was a place to read them together: what has this chat cost so far,
- * and how long did the last turn take, without opening the transcript file.
- *
- * The turn line is dropped while a turn streams: its numbers are not settled
- * yet, and a readout that keeps changing under the cursor reads as a progress
- * bar rather than a bill.
+ * The first line is always the context estimate: used / window, plus a bar
+ * split into the bands the daemon reports. Tapping the line toggles the full
+ * breakdown. Billed totals and the last turn's cost stay visible as fine print
+ * below the bar, so the card never hides numbers people already relied on.
  */
-function UsageDock({
+function ContextMeter({
 	stats,
 	unavailable,
 	cost,
 	streaming,
+	model,
 }: {
 	stats?: SessionStats;
 	unavailable?: SessionStatsUnavailable;
 	cost: TurnCost | null;
 	streaming: boolean;
+	model?: ModelInfo;
 }) {
+	const [open, setOpen] = useState(false);
+	const currentModelUsage = stats?.context_usage;
+	// A model switch leaves the previous estimate on the wire until the next
+	// `/session` read. The window on the model row is the one the bar draws for.
+	const usage = currentModelUsage?.context_window === model?.context_window ? currentModelUsage : undefined;
 	const turn = cost && !streaming ? cost : null;
-	if (!stats && !unavailable && !turn) return null;
-
 	const context = stats ? stats.input + stats.cache_read + stats.cache_write : 0;
 	const hit = stats ? cacheHitRate({ context, cache_read: stats.cache_read }) : null;
 	const tokens = stats ? stats.input + stats.output + stats.cache_read + stats.cache_write : 0;
 	const turnTokens = turn ? turn.usage.context + turn.usage.output : 0;
+	const segments: ContextSegment[] = usage?.breakdown ?? [];
+	const used = usage?.tokens ?? null;
+	const window = usage?.context_window ?? 0;
+	const usedLabel = used === null || window <= 0 ? "?" : `${formatTokens(used)} / ${formatTokens(window)}`;
+	const detail = segments
+		.map((segment) => `${segment.label} ${formatTokens(segment.tokens)}`)
+		.join(" · ");
+	const widths = contextSegmentWidths(segments);
+
+	if (!stats && !unavailable && !turn) return null;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-1.5 sm:px-6 lg:px-10">
-			<div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-muted-foreground">
-				{unavailable ? (
-					<span>{t("上下文压缩过，会话累计无法从记录重建")}</span>
-				) : stats ? (
-					<>
-						<span title={`${stats.input} ${t("输入")} · ${stats.output} ${t("输出")}`}>
-							{formatTokens(tokens)} {t("tokens")}
-						</span>
-						{hit !== null ? (
-							<span>
-								· {t("缓存")} {Math.round(hit * 100)}%
-							</span>
-						) : null}
-						{stats.cost > 0 ? <span>· {formatCost(stats.cost)}</span> : null}
-					</>
-				) : null}
-				{turn ? (
-					<span className={cn("text-muted-foreground/70", stats && "ml-0.5")}>
-						{t("本轮")} {formatDuration(turn.durationMs)} · {formatTokens(turnTokens)} {t("tokens")}
+		<div className="mx-auto w-full max-w-[840px] px-4 pt-2 sm:px-6 lg:px-10">
+			<button
+				type="button"
+				onClick={() => setOpen((value) => !value)}
+				aria-expanded={open}
+				className="w-full rounded-xl px-1 py-1.5 text-left transition-colors hover:bg-muted/60"
+			>
+				<span className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
+					<span className="flex min-w-0 items-center gap-1.5">
+						<span>{t("上下文使用率")}</span>
+						<ChevronRight
+							className={cn("size-3 shrink-0 transition-transform duration-150", open && "rotate-90")}
+							strokeWidth={2}
+						/>
 					</span>
-				) : null}
-			</div>
+					<span className="shrink-0 tabular-nums">{usedLabel}</span>
+				</span>
+				<span
+					className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
+					role="img"
+					aria-label={detail || t("上下文使用率")}
+				>
+					{segments.map((segment, index) => (
+						<span
+							key={segment.key}
+							className={cn("h-full", index === 0 && "rounded-l-full", index === segments.length - 1 && "rounded-r-full")}
+							style={{ width: `${widths[index]}%`, background: segment.color }}
+						/>
+					))}
+				</span>
+			</button>
+
+			{open ? (
+				<div className="mt-1 space-y-1 rounded-xl px-1 pb-1 text-caption text-muted-foreground">
+					{segments.map((segment) => (
+						<div key={segment.key} className="flex items-center gap-2 py-0.5">
+							<span className="size-2 shrink-0 rounded-full" style={{ background: segment.color }} />
+							<span className="min-w-0 flex-1 truncate">{segment.label}</span>
+							<span className="shrink-0 tabular-nums">{formatTokens(segment.tokens)}</span>
+						</div>
+					))}
+					{segments.length === 0 ? (
+						<div className="py-0.5">{t("上下文压缩过，会话累计无法从记录重建")}</div>
+					) : null}
+				</div>
+			) : null}
+
+			{(stats || turn) && (
+				<div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pt-1 text-caption text-muted-foreground/70">
+					{unavailable ? (
+						<span>{t("上下文压缩过，会话累计无法从记录重建")}</span>
+					) : stats ? (
+						<>
+							<span title={`${stats.input} ${t("输入")} · ${stats.output} ${t("输出")}`}>
+								{formatTokens(tokens)} {t("tokens")}
+							</span>
+							{hit !== null ? <span>· {t("缓存")} {Math.round(hit * 100)}%</span> : null}
+							{stats.cost > 0 ? <span>· {formatCost(stats.cost)}</span> : null}
+						</>
+					) : null}
+					{turn ? (
+						<span className={cn(stats && "ml-0.5")}>
+							{t("本轮")} {formatDuration(turn.durationMs)} · {formatTokens(turnTokens)} {t("tokens")}
+						</span>
+					) : null}
+				</div>
+			)}
 		</div>
 	);
 }
