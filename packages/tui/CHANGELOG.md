@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Enter now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
+
 ## [20261128]
 
 ### Added

@@ -76,4 +76,14 @@ describe("CustomEditor follow-up autocomplete confirmation", () => {
 		editor.handleInput("\x1b\r");
 		expect(followUps).toEqual(["check @src/foo.ts"]);
 	});
+
+	it("submits the ghost suggestion on Alt+Enter follow-up", async () => {
+		const { editor, followUps } = editorWithFollowUp();
+		editor.setGhostSuggestion("run the tests");
+
+		editor.handleInput("\x1b\r");
+
+		expect(editor.getGhostSuggestion()).toBeNull();
+		expect(followUps).toEqual(["run the tests"]);
+	});
 });

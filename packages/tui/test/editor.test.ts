@@ -4725,15 +4725,17 @@ describe("Editor placeholder and ghost suggestion", () => {
 		assert.strictEqual(editor.getGhostSuggestion(), null);
 	});
 
-	it("never includes the ghost suggestion in submitted text", () => {
+	it("submits the ghost suggestion on Enter", () => {
 		const editor = new Editor(createTestTUI(40, 24), defaultEditorTheme);
-		let submitted = "";
+		let submitted: string | undefined;
 		editor.onSubmit = (text) => {
 			submitted = text;
 		};
 		editor.setGhostSuggestion("run the tests");
 		editor.handleInput("\r");
-		assert.strictEqual(submitted, "");
+		assert.strictEqual(submitted, "run the tests");
+		assert.strictEqual(editor.getGhostSuggestion(), null);
+		assert.strictEqual(editor.getText(), "");
 	});
 });
 
