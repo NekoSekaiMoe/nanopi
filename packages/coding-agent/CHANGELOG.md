@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Skill-file reads no longer leave a `Read …/SKILL.md` row in the transcript. The skill body is already shown when it is invoked, so the extra exploration row was noise (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
 - Fixed the webui model list showing only `github-copilot/auto` instead of the signed-in subscription catalog. Generated chat models carry `type: "chat"`, which the webui list merge mistakenly treated as a non-chat model and dropped (issue [#929](https://cnb.cool/shinytale/agent/nanopi/-/issues/929))
 - The subagent viewer now shows Codex-style task rows and a detail pane, wraps long report lines, and opens the selected job as a scrollable transcript; `Down` opens it from an empty editor as before (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Fixed Sign in with ChatGPT from the webui failing with a missing device ID. The browser login now reads the installation UUID from the global settings, as the CLI and TUI already do (issue [#925](https://cnb.cool/shinytale/agent/nanopi/-/issues/925))
