@@ -99,6 +99,8 @@ export interface ModelInfo {
 	supports_image: boolean;
 	/** False for a catalog model whose provider has no credential, so it cannot run. */
 	available: boolean;
+	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
+	is_custom: boolean;
 }
 
 export async function getModels(): Promise<ModelInfo[]> {
