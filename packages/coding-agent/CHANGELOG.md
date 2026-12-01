@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))
 - Alt+Enter follow-up now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
 - The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 - Fixed the webui refusing the first turn of a new session with `session ... not found`. The agent now recognizes the active in-memory session before looking for its transcript on disk (issue [#936](https://cnb.cool/shinytale/agent/nanopi/-/issues/936))

@@ -375,6 +375,18 @@ function archive(job: Job, scope: string): RestoredJob {
 	};
 }
 
+/**
+ * Session flags for a subagent child. A child inherits the parent's persistence
+ * policy: an ephemeral parent (RPC/JSON/NPC --no-session) must not have its
+ * children drop orphan transcripts into ~/.nanopi/agent/sessions, and a
+ * persisted parent gives each child its own resumable file. `continue` is only
+ * possible in the latter case, since it needs the child's transcript on disk.
+ */
+export function childSessionArgs(parentPersisted: boolean, sessionId?: string): string[] {
+	if (!parentPersisted) return ["--no-session"];
+	return sessionId ? ["--session", sessionId] : [];
+}
+
 /** The child's cwd: the job's worktree, else the directory it was spawned from. */
 function jobCwd(job: Job, fallback: string): string {
 	return job.worktree?.path ?? job.cwd ?? fallback;
@@ -730,10 +742,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		const child = ctx.resolveHostEntry();
 		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
 		if (job.mcpOnlyPrompt) args.push("--mcp-only-prompt", "--no-context-files");
-		// A child session is a file we own: `--session <id>` reuses the same id and
-		// directory the tool recorded, so a later `continue` appends to the growing
-		// transcript instead of meeting the id in a different project directory.
-		if (job.sessionId) args.push("--session", job.sessionId);
+		args.push(...childSessionArgs(Boolean(ctx.sessionManager.getSessionFile()), job.sessionId));
 		args.push("-t", job.tools);
 		if (job.model) args.push("--model", job.model); // no -m short flag exists
 		// Pin the child's module set explicitly instead of relying on discovery:
