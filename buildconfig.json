@@ -350,6 +350,7 @@
 				"google-generative-ai",
 				"google-vertex",
 				"nanopi-messages",
+				"openai-codex-images",
 				"openai-codex-responses",
 				"openai-completions",
 				"openrouter-images",

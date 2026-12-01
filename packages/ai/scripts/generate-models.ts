@@ -4126,6 +4126,23 @@ async function generateModels() {
 	];
 	allModels.push(...codexModels);
 
+	// Codex hosted image generation. One logical image model shares the
+	// subscription with the chat catalog but uses the hosted `image_generation`
+	// Responses tool; it is an image entry only, never a chat entry.
+	const codexImageModels: ImageModel<"openai-codex-images">[] = [
+		{
+			type: "image",
+			id: "gpt-image-1",
+			name: "GPT Image 1 (Codex)",
+			api: "openai-codex-images",
+			provider: "openai-codex",
+			baseUrl: CODEX_BASE_URL,
+			input: ["text", "image"],
+			output: ["image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		},
+	];
+
 	allModels.push(...antigravityModels());
 
 	allModels.push(...kiroModels());
@@ -4259,6 +4276,10 @@ async function generateModels() {
 	}
 	for (const model of openRouterCatalog.images) {
 		applyImageInputMetadata(model);
+		providers[model.provider] ??= { chat: {}, image: {}, classifier: {} };
+		providers[model.provider].image[model.id] ??= model;
+	}
+	for (const model of codexImageModels) {
 		providers[model.provider] ??= { chat: {}, image: {}, classifier: {} };
 		providers[model.provider].image[model.id] ??= model;
 	}

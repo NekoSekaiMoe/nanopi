@@ -69,6 +69,8 @@ for a component, a test fixture), or when the user asks for an image.
   `write` 级的落盘动作。
 - `base`/`minimal` 构建仍然没有出图入口。
 
+Codex 会话「工具在、可用模型不在」的空缺后来由 [Codex hosted image generation](2026-12-01-codex-hosted-image-generation.md) 补上：本笔记当时刻意推迟的 provider 侧（`openai-codex-images` / hosted Responses）在 #947 里单独落地，未改动本笔记决定的「判据归模型、放行归人」与不落盘策略。
+
 ## Testing
 
 - `packages/coding-agent/test/pi-image-tool.test.ts`：结果同时带 image block 和一行说明；写盘并按
