@@ -462,23 +462,31 @@ function toolCallIds(messages: AgentMessage[]): Set<string> {
 }
 
 /**
- * Throw unless every tool call in `messages` has its result and every result its call.
+ * Throw if a tool call and its result land on opposite sides of a compaction boundary.
  *
- * A summary is a checkpoint: dropping a call while keeping its result (or the reverse) makes the
- * provider reject the next request, and no later stage can repair it. The cut point search already
- * keeps these pairs together; this guard turns a silent regression into a loud one.
+ * A summary is a checkpoint: keeping a result while dropping its call (or the reverse) makes the
+ * next request inconsistent. Orphaned calls with no result anywhere in the transcript are not a
+ * boundary problem -- the provider request layer synthesizes their results -- so they must not
+ * block compaction.
  */
-function assertToolPairsClosed(messages: AgentMessage[], label: string): void {
-	const calls = toolCallIds(messages);
-	const results = new Set<string>();
-	for (const message of messages) {
-		if (message.role === "toolResult") results.add(message.toolCallId);
+function assertToolPairsNotSplit(range: AgentMessage[], rest: AgentMessage[], label: string): void {
+	const rangeCalls = toolCallIds(range);
+	const rangeResults = new Set<string>();
+	for (const message of range) {
+		if (message.role === "toolResult") rangeResults.add(message.toolCallId);
 	}
-	const unpairedCalls = [...calls].filter((id) => !results.has(id));
-	const unpairedResults = [...results].filter((id) => !calls.has(id));
-	if (unpairedCalls.length > 0 || unpairedResults.length > 0) {
+	const restCalls = toolCallIds(rest);
+	const restResults = new Set<string>();
+	for (const message of rest) {
+		if (message.role === "toolResult") restResults.add(message.toolCallId);
+	}
+	// Only a half that has a counterpart on the other side is a split. A half alone in the
+	// whole transcript is an orphan and is repaired when the next request is built.
+	const splitCalls = [...rangeCalls].filter((id) => restResults.has(id));
+	const splitResults = [...rangeResults].filter((id) => restCalls.has(id));
+	if (splitCalls.length > 0 || splitResults.length > 0) {
 		throw new Error(
-			`Compaction range ${label} splits tool calls from their results (calls: ${unpairedCalls.join(", ") || "none"}; results: ${unpairedResults.join(", ") || "none"})`,
+			`Compaction range ${label} splits tool calls from their results (calls: ${splitCalls.join(", ") || "none"}; results: ${splitResults.join(", ") || "none"})`,
 		);
 	}
 }
@@ -1021,10 +1029,13 @@ export function prepareCompaction(
 	const turnPrefixMessages = cutPoint.isSplitTurn
 		? collect(cutPoint.turnStartIndex, cutPoint.firstKeptEntryIndex)
 		: [];
+	const keptMessages = collect(cutPoint.firstKeptEntryIndex, projectedEntries.length);
+	const restForHistory = cutPoint.isSplitTurn ? turnPrefixMessages : keptMessages;
+	const restForPrefix = [...messagesToSummarize, ...keptMessages];
 
 	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) return undefined;
-	assertToolPairsClosed(messagesToSummarize, "messagesToSummarize");
-	assertToolPairsClosed(turnPrefixMessages, "turnPrefixMessages");
+	assertToolPairsNotSplit(messagesToSummarize, restForHistory, "messagesToSummarize");
+	assertToolPairsNotSplit(turnPrefixMessages, restForPrefix, "turnPrefixMessages");
 
 	// Extract file operations from edited model-visible messages and the previous compaction.
 	const fileOps = extractFileOperations(messagesToSummarize, sourceEntries, prevCompactionIndex);
