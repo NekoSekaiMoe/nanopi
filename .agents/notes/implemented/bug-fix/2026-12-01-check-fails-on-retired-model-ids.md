@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921
+Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921, [GitHub PR #66](https://github.com/NekoSekaiMoe/nanopi/pull/66)
 
 Related: [Baseten GLM text-only fix](2026-11-29-baseten-glm-text-only-follows-catalog.md), [Qwen token plan effort drift](2026-11-29-qwen-token-plan-deepseek-low-effort-drift.md)
 
@@ -33,6 +33,13 @@ The retired IDs and their replacements:
 - `google-vertex:gemini-2.5-flash` and `google:gemini-2.5-flash`: the former is gone from the
   Vertex catalog, so that Vertex E2E moves to `gemini-3.5-flash`. The Google provider still ships
   `gemini-2.5-flash`, so its E2E is unchanged.
+- `openrouter:google/gemini-2.5-flash`: the OpenRouter catalog no longer carries it, so the
+  Google-backend probes in `packages/ai/test/context-overflow.test.ts`,
+  `packages/ai/test/openrouter-cache-write-repro.test.ts`, and
+  `packages/ai/test/total-tokens.test.ts` use `google/gemini-3.5-flash`. The replacement keeps
+  the OpenAI-completions stream path, million-token context window, and cache read/write
+  coverage. Test labels follow the selected ID; Google and Vercel AI Gateway lookups retain
+  their own `gemini-2.5-flash` entries.
 - `groq:qwen/qwen3.6-27b`: replaced by `qwen/qwen3.8-27b` in both the test and the generator's
   `applyThinkingLevelMetadata` override; otherwise the override would silently stop applying.
 - `zai-coding-cn:glm-4.6v`: the China Coding Plan catalog no longer carries it, so the catalog

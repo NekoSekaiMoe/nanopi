@@ -679,11 +679,11 @@ describe("totalTokens field", () => {
 			assertTotalTokensEqualsComponents(second);
 		});
 
-		it("google/gemini-2.5-flash - should return totalTokens equal to sum of components", {
+		it("google/gemini-3.5-flash - should return totalTokens equal to sum of components", {
 			retry: 3,
 			timeout: 60000,
 		}, async () => {
-			const llm = getModel("openrouter", "google/gemini-2.5-flash");
+			const llm = getModel("openrouter", "google/gemini-3.5-flash");
 
 			console.log(`\nOpenRouter / ${llm.id}:`);
 			const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.OPENROUTER_API_KEY });
