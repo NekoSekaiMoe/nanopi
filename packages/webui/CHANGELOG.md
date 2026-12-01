@@ -8,6 +8,7 @@
 
 ### Changed
 
+- The usage summary below the composer puts clickable used/window context before cumulative tokens, cache rate and cost; its breakdown opens above the line without moving the todo card
 - The model sheet splits models into `订阅模型` and `自定义模型`, each collapsible, so models added in `models.json` are no longer mixed with the subscription catalog (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 
 ## [20261128]

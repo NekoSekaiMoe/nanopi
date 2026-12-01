@@ -29,6 +29,7 @@ import {
 	type ToolResultMessage,
 	type Usage,
 } from "@nanopi/pi-ai";
+import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
 import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { getAgentDir, getPackageDir } from "../../config.ts";
@@ -43,6 +44,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
+import { estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
 import {
 	type FileEntry,
 	parseSessionEntries,
@@ -129,6 +131,16 @@ interface WebuiModelInfo {
 	available: boolean;
 	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
 	is_custom: boolean;
+	/** Prompt budget the model can hold, for the composer's context meter. */
+	context_window?: number;
+}
+
+/** One segment of the context meter, with the wire labels the UI prints as-is. */
+interface WebuiContextSegment {
+	key: string;
+	label: string;
+	tokens: number;
+	color: string;
 }
 
 interface WebuiSessionMeta {
@@ -163,6 +175,17 @@ export interface WebuiSessionStats {
 	cache_read: number;
 	cache_write: number;
 	cost: number;
+	/** Live context estimate for the current model; absent after compaction until the next reply. */
+	context_usage?: {
+		tokens: number | null;
+		context_window: number;
+		percent: number | null;
+		breakdown?: WebuiContextSegment[];
+		/** Rows the expanded meter prints under the segment list, as the TUI dialog does. */
+		message_count?: number;
+		compact_threshold?: number;
+		provider_input?: number;
+	};
 }
 
 interface WebuiSessionMessage {
@@ -975,19 +998,110 @@ export function sessionStatsFromEntries(
 	return totals;
 }
 
-/**
- * Session usage as `AgentSession.getSessionStats` reports it, or undefined when
- * the session has not billed anything yet.
- */
-function sessionStatsOf(stats: SessionStats): WebuiSessionStats | undefined {
+/** Chinese label for a system prompt section; unknown names keep their key. */
+function sectionLabel(name: string): string {
+	const labels: Record<string, string> = {
+		preamble: "系统提示词",
+		rules: "工作区规则",
+		tools: "工具",
+		docs: "文档",
+		project_context: "记忆",
+		skills: "技能",
+		cwd: "工作目录",
+		addendum: "附加说明",
+		guidelines: "行为准则",
+	};
+	return labels[name] ?? name;
+}
+
+/** Distinguish neighboring sections without turning the bar into a rainbow. */
+function sectionColor(name: string): string {
+	const colors = ["#a78bfa", "#fbbf24", "#38bdf8", "#34d399", "#fb7185", "#f472b6"];
+	let hash = 0;
+	for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+	return colors[hash % colors.length];
+}
+
+/** Assemble the same context bands and numbers the TUI `/context` dialog prints. */
+export function contextUsageOf(session: AgentSession): WebuiSessionStats["context_usage"] {
+	const usage = session.getContextUsage();
+	const model = session.model;
+	if (!usage || !model || !usage.contextWindow || !session.sessionManager) return undefined;
+
+	const messages = session.sessionManager.buildSessionProjection().messages;
+	const compaction = session.settingsManager.getCompactionSettings(model);
+	const segments: WebuiContextSegment[] = [];
+	const push = (key: string, label: string, count: number, color: string) => {
+		if (count > 0) segments.push({ key, label, tokens: count, color });
+	};
+
+	// The system message in the projection carries the tagged sections the model
+	// actually sees; count each by its name so rules, memory and skills stay
+	// separate rows, as they do in the TUI dialog.
+	const system = getCurrentSystemMessage(messages);
+	if (system?.sections) {
+		for (const [name, value] of Object.entries(system.sections)) {
+			if (value) push(`section:${name}`, sectionLabel(name), countTextTokens(value), sectionColor(name));
+		}
+	}
+
+	let tools = 0;
+	let conversation = 0;
+	for (const message of messages) {
+		const count = estimateTokens(message, session.messageTypes);
+		if (
+			message.role === "toolResult" ||
+			(message.role === "assistant" && message.content.some((block) => block.type === "toolCall"))
+		) {
+			tools += count;
+		} else {
+			conversation += count;
+		}
+	}
+	push("tools", "工具", tools, "#fbbf24");
+	push("conversation", "对话", conversation, "#22d3ee");
+
+	let providerInput = 0;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const replyUsage = getAssistantUsage(messages[index]);
+		if (!replyUsage) continue;
+		providerInput = replyUsage.input + replyUsage.cacheRead + replyUsage.cacheWrite;
+		break;
+	}
+
+	// When the projection and the settled usage disagree, the provider's larger
+	// figure is prompt overhead the replay cannot attribute; keep it visible.
+	const visible = segments.reduce((sum, s) => sum + s.tokens, 0);
+	if (providerInput > visible) push("other", "其他上下文", providerInput - visible, "#a78bfa");
+
+	const used = usage.tokens ?? providerInput;
+	const reserve = Math.max(0, Math.min(compaction.reserveTokens, Math.max(0, used - visible)));
+	push("reserve", "输出预留", reserve, "#6b7280");
+	if (usage.contextWindow > used) push("free", "剩余空间", usage.contextWindow - used, "#6b7280");
+
+	return {
+		tokens: usage.tokens,
+		context_window: usage.contextWindow,
+		percent: usage.percent,
+		breakdown: segments,
+		message_count: messages.length,
+		compact_threshold: compaction.enabled ? Math.max(0, usage.contextWindow - compaction.reserveTokens) : 0,
+		provider_input: providerInput,
+	};
+}
+
+/** Session billed totals plus the live context estimate for the active session. */
+function sessionStatsOf(stats: SessionStats, session?: AgentSession): WebuiSessionStats | undefined {
 	const { tokens } = stats;
-	if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite === 0) return undefined;
+	const contextUsage = session ? contextUsageOf(session) : undefined;
+	if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite === 0 && !contextUsage) return undefined;
 	return {
 		input: tokens.input,
 		output: tokens.output,
 		cache_read: tokens.cacheRead,
 		cache_write: tokens.cacheWrite,
 		cost: stats.cost,
+		...(contextUsage ? { context_usage: contextUsage } : {}),
 	};
 }
 
@@ -2074,6 +2188,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
 					is_custom: custom.has(model.provider),
+					context_window: model.contextWindow > 0 ? model.contextWindow : undefined,
 				};
 			});
 		}
@@ -2258,7 +2373,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const level = active ? runtime.session.thinkingLevel : thinking_level;
 				// The open session knows what it actually billed, the summarized branches
 				// included; a transcript that cannot answer reports why instead.
-				const stats = active ? sessionStatsOf(runtime.session.getSessionStats()) : detail.stats;
+				const stats = active ? sessionStatsOf(runtime.session.getSessionStats(), runtime.session) : detail.stats;
 				json(res, 200, {
 					id: info.id,
 					name: info.name ?? "",
