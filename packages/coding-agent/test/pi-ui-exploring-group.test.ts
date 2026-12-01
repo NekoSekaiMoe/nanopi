@@ -6,6 +6,7 @@ import {
 	exploringHeader,
 	exploringHistoryRenderer,
 	exploringRows,
+	isSkillRead,
 } from "../src/modules/pi-ui/src/subagent-widget.ts";
 import { exploreCallFor, exploringCalls } from "../src/modules/pi-ui/src/tools.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -71,6 +72,13 @@ describe("pi-ui exploring group", () => {
 			{ action: "Read", detail: "src/index.ts" },
 			{ action: "Search", detail: "spawn" },
 		]);
+	});
+
+	test("isSkillRead matches SKILL.md on both path spellings", () => {
+		// Regression for #931: skill loads must not leave a Read row in the transcript.
+		expect(isSkillRead({ path: "/home/user/.agents/skills/review-it/SKILL.md" })).toBe(true);
+		expect(isSkillRead({ file_path: "C:\\agents\\skills\\review-it\\SKILL.md" })).toBe(true);
+		expect(isSkillRead({ path: "/home/user/.agents/skills/review-it/skill.md.bak" })).toBe(false);
 	});
 
 	test("history rows render as flat rows, not the labeled [pi-ui-exploring] panel", () => {
