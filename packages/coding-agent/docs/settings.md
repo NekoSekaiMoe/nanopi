@@ -62,23 +62,19 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `modules.hotReload` | boolean | `false` | Watch disk-module directories and reload changed files at idle. Global setting only. |
-| `modules.enabled` | object | All modules | Per-module switches keyed by module name. `false` skips a built-in or disk module at startup; missing entries stay enabled. |
+| `modules.disabled` | `string[]` | None | Module names skipped at startup. A named built-in or disk module never runs its factory. |
 
 For example, this keeps LSP and subagents out of every session without changing the binary:
 
 ```json
 {
   "modules": {
-    "enabled": {
-      "pi-lsp-mini": false,
-      "pi-subagent-mini": false,
-      "todo-lite": false
-    }
+    "disabled": ["pi-lsp-mini", "pi-subagent-mini", "todo-lite"]
   }
 }
 ```
 
-`--modules` narrows the build's set for one run and cannot enable a module that this setting disables. A project-local `false` survives project trust; disabling a module removes its tools and commands for that session. See [Modules](modules.md) for the built-in names.
+`--modules` narrows the build's set for one run and cannot enable a module named here. A project-local list survives project trust; disabling a module removes its tools and commands for that session. See [Modules](modules.md) for the built-in names.
 
 ## Sessions and context
 

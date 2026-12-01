@@ -57,6 +57,6 @@ export const SETTINGS_DEFAULTS = {
 	cacheWarming: "streaming",
 	modules: {
 		hotReload: false,
-		enabled: {},
+		disabled: [],
 	},
 } as const;

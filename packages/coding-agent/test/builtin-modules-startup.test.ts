@@ -31,7 +31,7 @@ describe("built-in module startup (issue #832)", () => {
 		const agentDir = join(root, "agent");
 		const cwd = join(root, "project");
 		mkdirSync(agentDir, { recursive: true });
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modules: { enabled: { todo: false } } }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["todo"] } }));
 		const loader = new DefaultResourceLoader({
 			cwd,
 			agentDir,
@@ -58,7 +58,7 @@ describe("built-in module startup (issue #832)", () => {
 		const agentDir = join(root, "agent");
 		const cwd = join(root, "project");
 		mkdirSync(join(agentDir, "extensions"), { recursive: true });
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modules: { enabled: { "disk-tool": false } } }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["disk-tool"] } }));
 		writeFileSync(
 			join(agentDir, "extensions", "disk-tool.ts"),
 			`export default { name: "disk-tool", factory: (nanopi) => { nanopi.registerCommand("disk-tool", { description: "x", handler: async () => {} }); } };\n`,

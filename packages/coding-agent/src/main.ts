@@ -941,9 +941,7 @@ export async function main(args: string[], options?: MainOptions) {
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
 		// Read the switch here, not once at startup: a resumed session can run in
 		// another project, whose trusted settings must decide its module set.
-		const disabledModules = Object.entries(runtimeSettingsManager.getSettings().modules?.enabled ?? {})
-			.filter(([, enabled]) => enabled === false)
-			.map(([name]) => name);
+		const disabledModules = runtimeSettingsManager.getSettings().modules?.disabled ?? [];
 		// The flags are an override on top of settings.json, so `--hot` turns the
 		// watcher on for this run only and `--no-hot` turns it off the same way.
 		if (parsed.hot !== undefined || parsed.noHot !== undefined) {
