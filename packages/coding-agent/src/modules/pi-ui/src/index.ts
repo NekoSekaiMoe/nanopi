@@ -100,6 +100,22 @@ export default function (pi: ModuleEventsSurface &
   ModuleActionsSurface &
   ModuleCommandsSurface &
   ModuleSettingsSurface) {
+  let openViewer: (() => void) | undefined;
+  pi.registerCommand("subagents", {
+    description: "Open the read-only subagent command center",
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui" || !ctx.hasUI) {
+        ctx.ui.notify("/subagents requires interactive mode", "error");
+        return;
+      }
+      if (!openViewer) {
+        ctx.ui.notify("No subagents in this session.", "warning");
+        return;
+      }
+      openViewer();
+    },
+  });
+
   // Patch renderer lookup before any restored tool components are created.
   // This changes only presentation; extension-owned execute functions remain
   // registered and invoked as-is. The patch covers every tool pi-ui does not
@@ -200,10 +216,12 @@ export default function (pi: ModuleEventsSurface &
       },
     });
     const bridge = viewerBridge;
+    openViewer = () => bridge.open();
     const stopInput = ui.onTerminalInput((data) => bridge.onInput(data) ?? undefined);
     const previousDispose = bridge.dispose.bind(bridge);
     bridge.dispose = () => {
       stopInput();
+      openViewer = undefined;
       previousDispose();
     };
   });
