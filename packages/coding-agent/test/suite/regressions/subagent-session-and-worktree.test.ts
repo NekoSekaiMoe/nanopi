@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModuleApi, ToolDefinition } from "../../../src/core/modules/types.ts";
-import subagentMini from "../../../src/modules/pi-subagent-mini/src/index.ts";
+import subagentMini, { childSessionArgs } from "../../../src/modules/pi-subagent-mini/src/index.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -130,6 +130,7 @@ async function call(job: Job, params: Record<string, unknown>): Promise<string> 
 		model: job.harness.getModel(),
 		getAgentDir: () => join(job.harness.tempDir, "agent"),
 		resolveHostEntry: () => ({ cmd: process.execPath, args: [] }),
+		sessionManager: job.harness.sessionManager,
 	} as never;
 	const result = await job.tool.execute("call-1", params as never, undefined, undefined, ctx);
 	return (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
@@ -389,13 +390,17 @@ describe("subagent worktree merge self-check", () => {
 	});
 });
 
-describe("subagent child argv", () => {
-	it("a child is never launched with --no-session", () => {
-		const source = readFileSync(
-			join(import.meta.dirname, "../../../src/modules/pi-subagent-mini/src/index.ts"),
-			"utf8",
-		);
-		expect(source).not.toContain('"--no-session"');
-		expect(source).toContain('args.push("--session", job.sessionId)');
+describe("subagent child session inheritance (#953)", () => {
+	it("keeps an ephemeral parent's children off disk", () => {
+		// An NPC / RPC / JSON parent runs with --no-session. Its children must not
+		// leave orphan transcripts in ~/.nanopi/agent/sessions, and no --session
+		// flag may point them at a file the ephemeral parent never created.
+		expect(childSessionArgs(false)).toEqual(["--no-session"]);
+		expect(childSessionArgs(false, "sa-child-id")).toEqual(["--no-session"]);
+	});
+
+	it("gives a persisted parent's child its own resumable session", () => {
+		expect(childSessionArgs(true)).toEqual([]);
+		expect(childSessionArgs(true, "sa-child-id")).toEqual(["--session", "sa-child-id"]);
 	});
 });
