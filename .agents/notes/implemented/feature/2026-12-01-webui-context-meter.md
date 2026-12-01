@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Issue: #939
+
 Related: [`/status` 显示跨会话累计用量](2026-11-11-status-cross-session-usage-totals.md)
 
 ## Problem
@@ -37,7 +39,10 @@ The breakdown uses the current session projection, not the whole transcript.
 the compaction estimator sizes tool definitions and conversation messages.
 The last valid assistant usage's prompt is the settled context. Any amount it
 reports beyond the visible replay is labeled `其他上下文` rather than folded
-into an invented category. Output reserve comes from
+into an invented category. Conversation messages are not counted as a separate
+bar segment for this estimate: usage already carries the settled dialog, and
+the remaining messages are small relative to tool and system sections. Output
+reserve comes from
 `settingsManager.getCompactionReserveTokens(model)` and free space from
 `model.contextWindow - tokens`. Labels and colors are wire data; the browser
 does not re-derive them.
