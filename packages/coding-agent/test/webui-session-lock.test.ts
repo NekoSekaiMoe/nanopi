@@ -185,6 +185,23 @@ afterEach(() => {
 });
 
 describe("webui per-session turn lock (#601)", () => {
+	it("accepts the first turn on a session created by POST /sessions (#936)", async () => {
+		// A new session has no transcript until its first message is written. The
+		// SPA echoes the id POST /sessions returned on that first turn; looking it
+		// up on disk refused the turn with "session ... not found".
+		const created = await api("/sessions", { method: "POST", body: "{}" });
+		expect(created.status).toBe(200);
+		const session = (created.body as { id: string }).id;
+
+		const started = await openTurn({ message: "hello", session_id: session, request_id: "turn-new" });
+		expect(started.status).toBe(200);
+		const active = await untilActive((turns) => turns.length > 0);
+		expect(active[0]).toMatchObject({ session_id: session, turn_id: "turn-new" });
+
+		await api("/chat/stop-all", { method: "POST" });
+		await untilActive((turns) => turns.length === 0);
+	});
+
 	it("reports an idle daemon with an empty turn list", async () => {
 		const { status, body } = await api("/chat/active");
 		expect(status).toBe(200);
