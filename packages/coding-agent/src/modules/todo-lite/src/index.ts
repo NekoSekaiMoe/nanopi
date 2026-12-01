@@ -41,10 +41,14 @@ export default function (pi: ModuleEventsSurface &
 
 	// ── 刷新显示（依赖闭包 state） ─────────────────────
 	function refreshDisplay(ctx: ModuleContext): void {
-		// todo 不写 status 通道：那个通道渲染在输入框右下角，而角标只在
-		// 每次 todo 更新时变化，是用户明确要求去掉的噪音。写 undefined 是
-		// 为了让 session 恢复时清掉旧值，而不是留一个空槽。
+		// pi-ui 的 Working 行已经显示当前 step；TUI 里再挂一份 plan widget
+		// 就是同一组步骤重复显示。写 undefined 是为了清掉旧版本留下的面板。
+		// /todos 命令仍提供完整列表，非 TUI 模式也不受影响。
 		ctx.ui.setStatus("todo", undefined);
+		if (ctx.mode === "tui") {
+			ctx.ui.setWidget("todo", undefined);
+			return;
+		}
 		if (state.todos.length === 0) {
 			ctx.ui.setWidget("todo", undefined);
 		} else {

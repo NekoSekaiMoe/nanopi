@@ -44,15 +44,26 @@ describe("pi-ui subagent viewer", () => {
 		expect(viewEntries(undefined)).toEqual([]);
 	});
 
-	test("renders a read-only list and the selected job's report", () => {
+	test("renders a command center with a task list and a detail pane", () => {
 		const viewer = new SubagentViewerComponent(jobs, { theme, onClose: () => undefined });
-		const lines = viewer.render(80).join("\n");
-		expect(lines).toContain("Subagents (read-only)");
+		const lines = viewer.render(100).join("\n");
+		expect(lines).toContain("Agent command center");
+		expect(lines).toContain("Tasks");
+		expect(lines).toContain("Activity");
 		expect(lines).toContain("sa-2");
 		expect(lines).toContain("running");
 		expect(viewer.selected).toBe(1);
-		expect(detailLines(jobs[0]!, theme, 40, 8).join("\n")).toContain("Audit commits");
-		expect(detailLines(jobs[0]!, theme, 40, 8).join("\n")).toContain("found 3 issues");
+		expect(detailLines(jobs[0]!, theme, 40, 12).join("\n")).toContain("Audit commits");
+		const completedDetail = detailLines(jobs[0]!, theme, 40, 12).join("\n");
+		expect(completedDetail).toContain("Last message");
+		expect(completedDetail).toContain("found 3 issues");
+	});
+
+	test("wraps long report lines instead of clipping them", () => {
+		const long = `Result ${"x".repeat(120)} end`;
+		const rendered = detailLines({ ...jobs[0]!, report: long }, theme, 24, 24).join("\n");
+		expect(rendered).toContain("end");
+		expect(rendered.split("\n").some((line) => line.length > 24)).toBe(false);
 	});
 
 	test("down and up move selection, escape closes", () => {
@@ -63,15 +74,15 @@ describe("pi-ui subagent viewer", () => {
 				closed = true;
 			},
 		});
-		viewer.handleInput("\x1b[B");
-		expect(viewer.selected).toBe(0);
 		viewer.handleInput("\x1b[A");
+		expect(viewer.selected).toBe(0);
+		viewer.handleInput("\x1b[B");
 		expect(viewer.selected).toBe(1);
 		viewer.handleInput("\x1b");
 		expect(closed).toBe(true);
 	});
 
-	test("enter opens the selected job's read-only report", () => {
+	test("enter opens the selected job's read-only transcript", () => {
 		let opened: (typeof jobs)[number] | undefined;
 		const viewer = new SubagentViewerComponent(jobs, {
 			theme,
@@ -86,7 +97,10 @@ describe("pi-ui subagent viewer", () => {
 		const report = new SubagentReportComponent(jobs[0]!, theme, () => {
 			closed = true;
 		});
-		expect(report.render(80).join("\n")).toContain("found 3 issues");
+		const lines = report.render(80).join("\n");
+		expect(lines).toContain("User");
+		expect(lines).toContain("Assistant");
+		expect(lines).toContain("found 3 issues");
 		report.handleInput("\x1b");
 		expect(closed).toBe(true);
 	});
@@ -123,7 +137,10 @@ describe("pi-ui subagent viewer", () => {
 		expect(latest.length).toBe(2);
 		expect(bridge.onInput("\x1b[B")).toEqual({ consume: true });
 		expect(overlay).toBeDefined();
-		expect(overlay?.render(80).join("\n")).toContain("Subagents (read-only)");
+		bridge.dispose();
+		bridge.open();
+		expect(overlay).toBeDefined();
+		expect(overlay?.render(80).join("\n")).toContain("Agent command center");
 		close?.();
 		bridge.dispose();
 	});
