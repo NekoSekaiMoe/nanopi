@@ -127,6 +127,8 @@ interface WebuiModelInfo {
 	effort_levels: string[];
 	/** False for a catalog model whose provider has no usable credential, e.g. a models.json entry with no key. */
 	available: boolean;
+	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
+	is_custom: boolean;
 }
 
 interface WebuiSessionMeta {
@@ -2008,6 +2010,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		function modelInfos(models: Model<any>[], defaultKey: string): WebuiModelInfo[] {
 			const current = session.model;
 			const authenticated = authenticatedProviders();
+			const custom = new Set(services.modelRuntime.getConfigProviderIds());
 			return models.map((model) => {
 				const key = modelKey(model);
 				const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
@@ -2023,6 +2026,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					reasoning_effort: effective ?? (levels.length > 0 ? null : "off"),
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
+					is_custom: custom.has(model.provider),
 				};
 			});
 		}
