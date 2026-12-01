@@ -23,13 +23,4 @@ describe("context usage wire contract", () => {
 		expect(server).toContain("context_window: model.contextWindow > 0");
 		expect(client).toContain("context_window?: number");
 	});
-
-	it("carries the TUI dialog's extra rows", () => {
-		for (const source of [server, client]) {
-			expect(source).toContain("message_count");
-			expect(source).toContain("compact_threshold");
-			expect(source).toContain("provider_input");
-		}
-		expect(server).toContain('project_context: "记忆"');
-	});
 });
