@@ -1563,7 +1563,7 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 						: DEEPSEEK_V4_THINKING_LEVEL_MAP,
 		);
 	}
-	if (model.provider === "groq" && model.id === "qwen/qwen3.6-27b") {
+	if (model.provider === "groq" && model.id === "qwen/qwen3.8-27b") {
 		mergeThinkingLevelMap(model, { minimal: null, low: null, medium: null, high: "default" });
 	}
 	if (model.provider === "openai-codex" && supportsOpenAiXhigh(model.id)) {
