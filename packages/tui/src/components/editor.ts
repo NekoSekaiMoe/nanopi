@@ -882,13 +882,17 @@ export class Editor implements Component, Focusable {
 			this.jumpMode = null;
 		}
 
-		// Ghost suggestion: the cursor-right action accepts it when the cursor
-		// sits at the end of the text; any other input dismisses it permanently.
-		if (this.ghostSuggestion !== null) {
-			if (kb.matches(data, "tui.editor.cursorRight") && this.isCursorAtEndOfText()) {
+		// Ghost suggestion: cursor-right accepts it into the text, submit sends it
+		// as-is, any other input dismisses it permanently.
+		if (this.ghostSuggestion !== null && this.isEditorEmpty() && this.isCursorAtEndOfText()) {
+			if (kb.matches(data, "tui.editor.cursorRight")) {
+				this.acceptGhostSuggestion();
+				return;
+			}
+			if (kb.matches(data, "tui.input.submit") && !this.disableSubmit) {
 				const suggestion = this.ghostSuggestion;
 				this.ghostSuggestion = null;
-				this.insertTextAtCursor(suggestion);
+				this.submitValue(suggestion);
 				return;
 			}
 			this.setGhostSuggestion(null);
@@ -1523,10 +1527,19 @@ export class Editor implements Component, Focusable {
 		return this.state.cursorCol > 0 && currentLine[this.state.cursorCol - 1] === "\\";
 	}
 
-	private submitValue(): void {
+	/** Accept the current ghost suggestion as editor text. */
+	protected acceptGhostSuggestion(): string | null {
+		const suggestion = this.ghostSuggestion;
+		if (suggestion === null) return null;
+		this.ghostSuggestion = null;
+		this.insertTextAtCursor(suggestion);
+		return suggestion;
+	}
+
+	private submitValue(ghostText?: string): void {
 		this.cancelAutocomplete();
 		this.ghostSuggestion = null;
-		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
+		const result = ghostText ?? this.expandPasteMarkers(this.state.lines.join("\n")).trim();
 
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
 		this.pastes.clear();

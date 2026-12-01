@@ -211,6 +211,9 @@ export class CustomEditor extends Editor {
 			if (this.confirmAutocomplete() === "applied") {
 				return;
 			}
+			if (this.acceptGhostSuggestion() !== null) {
+				this.onChange?.(this.getText());
+			}
 			followUpHandler();
 			return;
 		}
