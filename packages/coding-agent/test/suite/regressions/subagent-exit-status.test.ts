@@ -68,6 +68,7 @@ async function call(rig: Rig, params: Record<string, unknown>, childCmd: string)
 		getAgentDir: () => join(rig.harness.tempDir, "agent"),
 		// The child is the fake script; the argv carries the flags, which it ignores.
 		resolveHostEntry: () => ({ cmd: childCmd, args: [] }),
+		sessionManager: rig.harness.sessionManager,
 	} as never;
 	const result = await rig.tool.execute("call-1", params as never, undefined, undefined, ctx);
 	return (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
