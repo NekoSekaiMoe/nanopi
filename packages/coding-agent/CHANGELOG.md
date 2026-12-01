@@ -4,12 +4,18 @@
 
 ### Added
 
+- Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 - Added `debian/` packaging and `scripts/build-deb.mjs`: release builds (`build-binaries.yml`) and nightly builds (`nightly.yml`) now package `nanopi_<version>_all.deb` (`Architecture: all`, depending on `nodejs (>= 24)`) and publish it alongside `SHA256SUMS` to GitHub Releases and AtomGit
 
 ### Fixed
 
+- Fixed the webui refusing the first turn of a new session with `session ... not found`. The agent now recognizes the active in-memory session before looking for its transcript on disk (issue [#936](https://cnb.cool/shinytale/agent/nanopi/-/issues/936))
+- Skill-file reads no longer leave a `Read …/SKILL.md` row in the transcript. The skill body is already shown when it is invoked, so the extra exploration row was noise (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
+- Fixed the webui model list showing only `github-copilot/auto` instead of the signed-in subscription catalog. Generated chat models carry `type: "chat"`, which the webui list merge mistakenly treated as a non-chat model and dropped (issue [#929](https://cnb.cool/shinytale/agent/nanopi/-/issues/929))
+- The subagent viewer now shows Codex-style task rows and a detail pane, wraps long report lines, and opens the selected job as a scrollable transcript; `Down` opens it from an empty editor as before (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Fixed Sign in with ChatGPT from the webui failing with a missing device ID. The browser login now reads the installation UUID from the global settings, as the CLI and TUI already do (issue [#925](https://cnb.cool/shinytale/agent/nanopi/-/issues/925))
+- TUI now shows plan steps only on the Working line; the duplicate todo widget above the editor is cleared on every refresh (issue [#930](https://cnb.cool/shinytale/agent/nanopi/-/issues/930))
 
 ## [20261128]
 

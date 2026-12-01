@@ -55,7 +55,6 @@
 
 import type {
   ModuleApi,
-  ModuleUIContext,
   ModuleCommandsSurface,
   ModuleEventsSurface,
   ModuleToolsSurface,
@@ -82,24 +81,28 @@ import {
 import { installThinkingDisplay } from "./thinking.ts";
 import { captureTerminalWidth, installWorking } from "./working.ts";
 
-/**
- * The todo extension renders its plan as a widget above the editor
- * (`setWidget("todo", …)`). pi-ui carries that plan into the Working line, so
- * the duplicate panel is cleared once through `redrawWidget`: the host keeps
- * that write on record and replays it after it rebuilds its widget table, so
- * the panel stays gone across /new, /resume, /fork and /reload without pi-ui
- * wrapping setWidget or watching session events.
- */
-function suppressTodoWidget(ui: ModuleUIContext): void {
-  ui.redrawWidget("todo", undefined);
-}
-
 export default function (pi: ModuleEventsSurface &
   ModuleToolsSurface &
   ModuleRenderingSurface &
   ModuleActionsSurface &
   ModuleCommandsSurface &
   ModuleSettingsSurface) {
+  let openViewer: (() => void) | undefined;
+  pi.registerCommand("subagents", {
+    description: "Open the read-only subagent command center",
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui" || !ctx.hasUI) {
+        ctx.ui.notify("/subagents requires interactive mode", "error");
+        return;
+      }
+      if (!openViewer) {
+        ctx.ui.notify("No subagents in this session.", "warning");
+        return;
+      }
+      openViewer();
+    },
+  });
+
   // Patch renderer lookup before any restored tool components are created.
   // This changes only presentation; extension-owned execute functions remain
   // registered and invoked as-is. The patch covers every tool pi-ui does not
@@ -149,7 +152,6 @@ export default function (pi: ModuleEventsSurface &
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
     installSectionHeadingStyle(pi, ctx.ui.theme);
-    suppressTodoWidget(ctx.ui);
     skinSubagentWidget(ctx.ui);
     installFooter(ctx);
     // The working row is one line inside the editor frame, so it needs the
@@ -200,10 +202,12 @@ export default function (pi: ModuleEventsSurface &
       },
     });
     const bridge = viewerBridge;
+    openViewer = () => bridge.open();
     const stopInput = ui.onTerminalInput((data) => bridge.onInput(data) ?? undefined);
     const previousDispose = bridge.dispose.bind(bridge);
     bridge.dispose = () => {
       stopInput();
+      openViewer = undefined;
       previousDispose();
     };
   });

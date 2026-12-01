@@ -2284,14 +2284,20 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			let target = runtime;
 			let targetId = runtime.session.sessionId;
 			if (chatBody.session_id) {
-				const info = await findSessionFile(chatBody.session_id);
-				if (!info) {
-					json(res, 404, { error: `session ${chatBody.session_id} not found` });
-					return;
-				}
-				targetId = info.id;
-				if (info.id !== runtime.session.sessionId) {
-					target = await openRuntimeAt(info.path, sessionRuntimes);
+				// A session created by POST /sessions lives only in memory until its
+				// first message. The SPA echoes that id on the first turn, so match
+				// the active session before looking for a transcript on disk.
+				const activeId = runtime.session.sessionId;
+				if (chatBody.session_id !== activeId && !activeId.startsWith(chatBody.session_id)) {
+					const info = await findSessionFile(chatBody.session_id);
+					if (!info) {
+						json(res, 404, { error: `session ${chatBody.session_id} not found` });
+						return;
+					}
+					targetId = info.id;
+					if (info.id !== activeId) {
+						target = await openRuntimeAt(info.path, sessionRuntimes);
+					}
 				}
 			} else if (typeof body.working_dir === "string" && body.working_dir) {
 				const wanted = resolveWorkspacePath(body.working_dir, runtime.cwd);

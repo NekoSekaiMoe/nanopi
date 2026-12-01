@@ -1,17 +1,15 @@
 /**
  * Read-only viewer for subagent jobs.
  *
- * The live block under the editor shows a one-line scope per running job. That
- * is enough to notice work, not to read it: a truncated line cannot say what a
- * child is doing now or what it concluded. This component is the other half —
- * it renders a snapshot of every job the session has seen: a job list on the
- * left and the selected job's report on the right. There is no edit or action
- * surface; the transcript is left untouched.
+ * Codex's Agent command center is the model: two panes in one overlay, a task
+ * list on the left and a detail pane on the right, with Enter opening the
+ * selected task's full transcript. The live widget under the editor answers
+ * "work is happening"; this overlay answers "what happened, exactly" without
+ * touching the transcript or the composer.
  *
- * The component is deliberately pure: it receives a theme, a key matcher
- * (through `matchesKey` on raw data) and callbacks instead of reaching for a
- * module context. The host owns focus and dispatch; tests render the same lines
- * without a terminal.
+ * The component is pure: it takes a theme and callbacks, not a module context.
+ * The host owns focus and dispatch; tests render the same lines without a
+ * terminal. Every snapshot is read at open time — there is no stream to follow.
  */
 
 import { matchesKey, truncateToWidth, visibleWidth } from "@nanopi/pi-tui";
@@ -19,11 +17,13 @@ import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@nanopi/pi-t
 import type { Theme, ThemeColor } from "@nanopi/pi-coding-agent";
 import { type SubagentViewEntry, SUBAGENT_VIEW_CHANNEL } from "../../shared-channels.ts";
 
-const HEADER_ROWS = 4;
+const HEADER_ROWS = 5;
 const FOOTER_ROWS = 2;
 
+const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
 function stripAnsi(text: string): string {
-	return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+	return text.replace(ANSI_PATTERN, "");
 }
 
 function pad(text: string, width: number): string {
@@ -55,6 +55,12 @@ export interface SubagentViewerOptions {
 	onOpen?: (job: SubagentViewEntry) => void;
 }
 
+function divide(width: number): [number, number] {
+	const usable = Math.max(2, width);
+	const left = Math.max(16, Math.min(48, Math.floor((usable - 1) * 0.42)));
+	return [left, Math.max(1, usable - left - 1)];
+}
+
 export class SubagentViewerComponent implements Component {
 	private readonly theme: Theme;
 	private readonly jobs: readonly SubagentViewEntry[];
@@ -62,7 +68,6 @@ export class SubagentViewerComponent implements Component {
 	private readonly onOpen?: (job: SubagentViewEntry) => void;
 	private readonly repaint?: () => void;
 	private selectedIndex = 0;
-	private scrollTop = 0;
 	private height = 24;
 
 	constructor(jobs: readonly SubagentViewEntry[], options: SubagentViewerOptions) {
@@ -105,6 +110,14 @@ export class SubagentViewerComponent implements Component {
 		}
 		if (matchesKey(data, "down")) {
 			this.move(1);
+			return;
+		}
+		if (matchesKey(data, "pageUp")) {
+			this.move(-Math.max(1, this.bodyRows()));
+			return;
+		}
+		if (matchesKey(data, "pageDown")) {
+			this.move(Math.max(1, this.bodyRows()));
 		}
 	}
 
@@ -113,16 +126,16 @@ export class SubagentViewerComponent implements Component {
 			this.move(event.wheelDelta && event.wheelDelta < 0 ? -1 : 1);
 			return { handled: true };
 		}
-		if (event.type === "click" && event.y >= HEADER_ROWS && event.y < HEADER_ROWS + this.jobs.length) {
+		if (event.type === "click" && event.y >= HEADER_ROWS && event.y - HEADER_ROWS < this.jobs.length) {
 			this.select(event.y - HEADER_ROWS);
 			return { handled: true };
 		}
 		return undefined;
 	}
 
-	private move(direction: -1 | 1): void {
+	private move(direction: number): void {
 		if (this.jobs.length === 0) return;
-		this.select((this.selectedIndex + direction + this.jobs.length) % this.jobs.length);
+		this.select(Math.max(0, Math.min(this.jobs.length - 1, this.selectedIndex + direction)));
 	}
 
 	private select(index: number): void {
@@ -137,48 +150,49 @@ export class SubagentViewerComponent implements Component {
 		this.height = Math.max(HEADER_ROWS + FOOTER_ROWS + 1, Math.floor(rows));
 	}
 
+	private bodyRows(): number {
+		return Math.max(3, this.height - HEADER_ROWS - FOOTER_ROWS);
+	}
+
 	render(width: number): string[] {
 		const total = Math.max(1, width);
-		const inner = Math.max(1, total - 2);
-		const rule = this.theme.fg("border", "─".repeat(inner));
-		const listWidth = Math.max(20, Math.min(32, Math.floor(inner * 0.38)));
-		const detailWidth = Math.max(1, inner - listWidth - 1);
+		const rule = this.theme.fg("border", "─".repeat(Math.max(1, total - 2)));
 		const lines = [
 			rule,
-			this.row(` ${this.theme.bold(this.theme.fg("toolTitle", "Subagents (read-only)"))}`, inner),
-			this.row(` ${this.theme.fg("dim", "↑/↓ select · enter view · esc close")}`, inner),
+			this.row(` ${this.theme.bold(this.theme.fg("toolTitle", "Agent command center"))}`, total),
+			this.row(` ${this.theme.fg("dim", "↑/↓ select · enter open · esc close")}`, total),
+			this.row(` ${this.theme.fg("dim", "Tasks")}`, total),
 			rule,
 		];
 
 		if (this.jobs.length === 0) {
-			lines.push(this.row(` ${this.theme.fg("muted", "No subagents in this session.")}`, inner), rule);
+			lines.push(this.row(` ${this.theme.fg("muted", "No subagents in this session.")}`, total), rule);
 			return lines;
 		}
 
-		const bodyRows = Math.max(3, this.height - HEADER_ROWS - FOOTER_ROWS);
-		while (this.selectedIndex < this.scrollTop) this.scrollTop = this.selectedIndex;
-		while (this.selectedIndex >= this.scrollTop + bodyRows) this.scrollTop = this.selectedIndex - bodyRows + 1;
-
-		const page = this.jobs.slice(this.scrollTop, this.scrollTop + bodyRows);
-		const list = page.map((job, offset) => this.jobRow(job, this.scrollTop + offset, listWidth));
+		const bodyRows = this.bodyRows();
+		const scrollTop = Math.max(0, Math.min(this.selectedIndex - bodyRows + 1, this.jobs.length - bodyRows));
+		const page = this.jobs.slice(scrollTop, scrollTop + bodyRows);
+		const [listWidth, detailWidth] = divide(total);
+		const list = page.map((job, offset) => this.jobRow(job, scrollTop + offset, listWidth));
 		while (list.length < bodyRows) list.push(" ".repeat(listWidth));
 		const detail = detailLines(this.jobs[this.selectedIndex]!, this.theme, detailWidth, bodyRows);
 
 		for (let index = 0; index < bodyRows; index++) {
-			lines.push(this.row(` ${list[index]!} ${detail[index] ?? ""}`, inner));
+			lines.push(this.row(` ${list[index]!}${" ".repeat(Math.max(1, total - 1 - listWidth - detailWidth))}${detail[index] ?? ""}`, total));
 		}
-		lines.push(rule);
+		lines.push(rule, this.row(` ${this.theme.fg("dim", `${this.selectedIndex + 1}/${this.jobs.length} jobs`)}`, total), rule);
 		return lines;
 	}
 
 	private jobRow(job: SubagentViewEntry, index: number, width: number): string {
 		const selected = index === this.selectedIndex;
 		const cursor = selected ? this.theme.fg("accent", "›") : " ";
-		const status = this.theme.fg(statusColor(job.status), job.status.slice(0, 10));
+		const status = this.theme.fg(statusColor(job.status), job.status.slice(0, 12));
 		const elapsed = pad(job.elapsed, 5);
-		const summaryWidth = Math.max(1, width - 24);
+		const summaryWidth = Math.max(1, width - 27);
 		const summary = truncateToWidth(job.scope || job.id, summaryWidth, "…");
-		const line = `${cursor} ${pad(job.id, 6)} ${elapsed} ${pad(status, 10)} ${pad(summary, summaryWidth)}`;
+		const line = `${cursor} ${pad(job.id, 6)} ${elapsed} ${pad(status, 12)} ${pad(summary, summaryWidth)}`;
 		return truncateToWidth(selected ? this.theme.bg("selectedBg", pad(line, width)) : pad(line, width), width, "…");
 	}
 
@@ -187,39 +201,62 @@ export class SubagentViewerComponent implements Component {
 	}
 }
 
-/** Right-hand pane: the selected job's brief and report, wrapped to fit. */
+/** Right-hand pane: the selected job's status, brief and latest report. */
 export function detailLines(
 	job: SubagentViewEntry,
 	theme: Theme,
 	width: number,
 	rows: number,
 ): string[] {
-	const heading = theme.bold(theme.fg("toolTitle", `${job.id} · ${job.status}`));
-	const hasReport = job.report.trim().length > 0;
-	const source = hasReport ? job.report : `${job.detail}\n(no report yet; still running or no output)`;
-	const prefix = " ";
-	const contentWidth = Math.max(1, width - prefix.length);
-	const raw: string[] = [];
-	const push = (text: string, color: (value: string) => string): void => {
-		for (const chunk of wrapPlain(text, contentWidth)) raw.push(`${prefix}${color(chunk)}`);
+	const lines: string[] = [];
+	const push = (text: string, color: ThemeColor): void => {
+		for (const chunk of wrapPlain(text, Math.max(1, width))) {
+			lines.push(pad(theme.fg(color, chunk), width));
+		}
 	};
-	push(stripAnsi(heading), (value) => theme.bold(theme.fg("toolTitle", value)));
-	push(job.scope, (value) => theme.fg("dim", value));
-	push(`${job.status} · ${job.elapsed}`, (value) => theme.fg("dim", value));
-	raw.push("");
-	for (const line of source.split("\n")) push(line, (value) => theme.fg("toolOutput", value));
-	return raw.slice(0, Math.max(1, rows)).map((line) => pad(line, width));
+	push(job.scope || job.id, "toolTitle");
+	push(`${job.status} · ${job.elapsed} · ${job.id}`, statusColor(job.status));
+	lines.push("");
+	push("Prompt", "dim");
+	push(job.scope || "(unnamed)", "toolOutput");
+	lines.push("");
+	const hasReport = job.report.trim().length > 0;
+	push(hasReport ? "Last message" : "Activity", "dim");
+	push(hasReport ? job.report : `${job.detail}\n(no report yet; still running or no output)`, "toolOutput");
+	return lines.slice(0, Math.max(1, rows));
 }
 
-/** Wrap plain text into visible-width chunks. */
+/** Wrap plain text into visible-width chunks, preferring a word boundary. */
 function wrapPlain(text: string, width: number): string[] {
-	if (visibleWidth(text) <= width) return [text];
 	const chunks: string[] = [];
-	for (let start = 0; start < text.length; start += width) chunks.push(text.slice(start, start + width));
+	for (const line of text.split("\n")) {
+		if (visibleWidth(line) <= width) {
+			chunks.push(line);
+			continue;
+		}
+		let rest = line;
+		while (visibleWidth(rest) > width) {
+			let cut = 0;
+			let size = 0;
+			for (const char of rest) {
+				const next = size + visibleWidth(char);
+				if (next > width) break;
+				size = next;
+				cut += char.length;
+			}
+			if (cut === 0) cut = rest.charAt(0).length;
+			const head = rest.slice(0, cut);
+			const boundary = head.lastIndexOf(" ");
+			const take = boundary > Math.floor(width / 2) ? boundary : cut;
+			chunks.push(rest.slice(0, take));
+			rest = rest.slice(take).trimStart();
+		}
+		chunks.push(rest);
+	}
 	return chunks;
 }
 
-/** Full-screen read-only report for one job. Esc returns to the list or exits. */
+/** Full-screen read-only report for one job, drawn as a chat-like transcript. */
 export class SubagentReportComponent implements Component {
 	private readonly job: SubagentViewEntry;
 	private readonly theme: Theme;
@@ -245,25 +282,25 @@ export class SubagentReportComponent implements Component {
 		if (matchesKey(data, "escape")) this.onClose();
 		else if (matchesKey(data, "up") || matchesKey(data, "pageUp")) this.scrollTop = Math.max(0, this.scrollTop - 1);
 		else if (matchesKey(data, "down") || matchesKey(data, "pageDown")) this.scrollTop += 1;
+		else if (matchesKey(data, "home")) this.scrollTop = 0;
 	}
 
 	render(width: number): string[] {
 		const inner = Math.max(1, width - 2);
 		const rule = this.theme.fg("border", "─".repeat(inner));
-		const heading = this.theme.bold(this.theme.fg("toolTitle", `${this.job.id} · ${this.job.status} · ${this.job.elapsed}`));
+		const heading = `${this.job.id} · ${this.job.status} · ${this.job.elapsed}`;
 		const lines = [
 			rule,
-			this.pad(` ${heading}`, inner),
+			this.pad(` ${this.theme.bold(this.theme.fg("toolTitle", heading))}`, inner),
 			this.pad(` ${this.theme.fg("dim", this.job.scope)}`, inner),
-			this.pad(` ${this.theme.fg("dim", this.job.detail)}`, inner),
+			this.pad(` ${this.theme.fg(statusColor(this.job.status), this.job.status)}`, inner),
 			rule,
 		];
-		const body = (this.job.report.trim() ? this.job.report : "(no report yet; still running or no output)")
-			.split("\n")
-			.flatMap((line) => wrapPlain(line, Math.max(1, inner - 2)));
+		const body = transcriptLines(this.job, this.theme, inner);
 		const rows = Math.max(1, this.height - HEADER_ROWS - FOOTER_ROWS);
+		this.scrollTop = Math.min(this.scrollTop, Math.max(0, body.length - rows));
 		for (const line of body.slice(this.scrollTop, this.scrollTop + rows)) {
-			lines.push(this.pad(` ${this.theme.fg("toolOutput", line)}`, inner));
+			lines.push(this.pad(` ${line}`, inner));
 		}
 		lines.push(rule, this.pad(` ${this.theme.fg("dim", "↑/↓ scroll · esc back")}`, inner), rule);
 		return lines;
@@ -274,16 +311,39 @@ export class SubagentReportComponent implements Component {
 	}
 }
 
+/** A report laid out as user prompt, assistant reply and metadata rows. */
+function transcriptLines(job: SubagentViewEntry, theme: Theme, width: number): string[] {
+	const lines: string[] = [];
+	const push = (text: string, color: ThemeColor): void => {
+		for (const chunk of wrapPlain(stripAnsi(text), Math.max(1, width - 6))) {
+			lines.push(theme.fg(color, chunk));
+		}
+	};
+	push("User", "accent");
+	push(job.scope || "(unnamed)", "toolOutput");
+	lines.push("");
+	push("Assistant", "success");
+	const report = job.report.trim()
+		? job.report
+		: `${job.detail}\n(no report yet; still running or no output)`;
+	push(report, "toolOutput");
+	lines.push("");
+	push(`Status: ${job.status} · ${job.elapsed}`, "dim");
+	push(job.detail, "dim");
+	return lines;
+}
+
 /**
  * Bridge between raw terminal input and the read-only viewer.
  *
- * The editor owns Down when it has text or a selection, so the bridge consumes
- * Down only when the editor is empty. It captures the latest view snapshot
- * through a channel transform, then opens an overlay component owned by the
- * host, which gives Esc and ↑/↓ to the viewer until `done` closes it.
+ * The editor owns Down when it has text, so the bridge consumes Down only when
+ * the editor is empty. It captures the latest view snapshot through a channel
+ * transform, then opens an overlay component owned by the host, which gives
+ * Esc and navigation keys to the viewer until `done` closes it.
  */
 export interface SubagentViewerBridge {
 	onInput(data: string): { consume?: boolean } | undefined;
+	open(): void;
 	dispose(): void;
 }
 
@@ -305,30 +365,36 @@ export function createSubagentViewerBridge(options: SubagentViewerBridgeOptions)
 		latest = jobs;
 	});
 
+	const show = (): void => {
+		if (open) return;
+		open = true;
+		options.open((done, terminalRows) => {
+			const component = new SubagentViewerComponent(latest, {
+				theme: options.theme,
+				invalidate: () => options.invalidate?.(),
+				onClose: () => {
+					open = false;
+					done();
+				},
+				onOpen: (job) => {
+					open = false;
+					done();
+					options.showReport(job);
+				},
+			});
+			component.setHeight(terminalRows);
+			return component;
+		});
+	};
+
 	return {
 		onInput(data) {
 			if (open) return undefined;
 			if (!matchesKey(data, "down") || options.getEditorText().length > 0 || latest.length === 0) return undefined;
-			open = true;
-			options.open((done, terminalRows) => {
-				const component = new SubagentViewerComponent(latest, {
-					theme: options.theme,
-					invalidate: () => options.invalidate?.(),
-					onClose: () => {
-						open = false;
-						done();
-					},
-					onOpen: (job) => {
-						open = false;
-						done();
-						options.showReport(job);
-					},
-				});
-				component.setHeight(terminalRows);
-				return component;
-			});
+			show();
 			return { consume: true };
 		},
+		open: show,
 		dispose() {
 			unsubscribe();
 		},

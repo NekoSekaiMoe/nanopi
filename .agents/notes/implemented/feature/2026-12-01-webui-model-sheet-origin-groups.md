@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Related: [Webui model list drops typed chat models](../bug-fix/2026-12-01-webui-chat-model-type-guard.md)
+
 ## Problem
 
 The webui model sheet rendered one flat list. Models reached through a browser
