@@ -15,9 +15,9 @@ still ran.
 
 ## Decision
 
-`modules.enabled` in `settings.json` is a map of module name to boolean. A
-`false` entry skips the module before its factory runs, for built-in and disk
-modules alike; a missing entry leaves it enabled. The CLI computes the disabled
+`modules.disabled` in `settings.json` is a list of module names. A named
+module is skipped before its factory runs, for built-in and disk modules alike;
+an unlisted module stays enabled. The CLI computes the disabled
 names from each runtime's `SettingsManager`, not from the startup cwd: a resumed
 session can run in a different project, and that project's trusted settings must
 decide its module set. `--modules` still narrows the build's set and cannot
@@ -50,7 +50,7 @@ which subagents inherit.
   provider registrations to a session; a typo in a name is ignored.
 - Project settings can disable a module only after the project is trusted, as
   with other project settings. Global settings apply before trust.
-- `modules.enabled` is additive to `modules.hotReload` and to `--modules`.
+- `modules.disabled` is additive to `modules.hotReload` and to `--modules`.
 - `packages/coding-agent/test/builtin-modules-startup.test.ts` pins a throwing
   factory being skipped, `--modules` not overriding a disabled name, and disk
   modules being skipped too.

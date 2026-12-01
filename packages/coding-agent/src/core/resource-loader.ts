@@ -212,7 +212,7 @@ interface DefaultResourceLoaderOptions {
 	preset?: string;
 	/** Replace or filter the loaded module set (tests use this). */
 	modulesOverride?: (base: LoadModulesResult) => LoadModulesResult;
-	/** Module names skipped at load time, from `modules.enabled` in settings.json. */
+	/** Module names skipped at load time, from `modules.disabled` in settings.json. */
 	disabledModules?: readonly string[];
 	skillsOverride?: (base: { skills: Skill[]; diagnostics: ResourceDiagnostic[] }) => {
 		skills: Skill[];

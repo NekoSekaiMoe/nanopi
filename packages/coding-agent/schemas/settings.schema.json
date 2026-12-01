@@ -619,15 +619,13 @@
           "description": "Reload module files from disk as they change. Off by default: a module edit takes effect at the next idle moment instead of at the next restart.",
           "default": false
         },
-        "enabled": {
-          "type": "object",
-          "patternProperties": {
-            "^.*$": {
-              "type": "boolean"
-            }
+        "disabled": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "description": "Per-module switches keyed by module name. A false entry skips that built-in or disk module at startup; missing entries stay enabled. `--modules` still narrows the set, and cannot enable a module named here.",
-          "default": {}
+          "description": "Module names to skip at startup. A named built-in or disk module never runs its factory. `--modules` still narrows the set, and cannot enable a module named here.",
+          "default": []
         }
       },
       "additionalProperties": true

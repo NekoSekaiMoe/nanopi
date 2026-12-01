@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added `modules.enabled` in `settings.json` to disable built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
+- Added `modules.disabled` in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
 - Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 - Added `debian/` packaging and `scripts/build-deb.mjs`: release builds (`build-binaries.yml`) and nightly builds (`nightly.yml`) now package `nanopi_<version>_all.deb` (`Architecture: all`, depending on `nodejs (>= 24)`) and publish it alongside `SHA256SUMS` to GitHub Releases and AtomGit
