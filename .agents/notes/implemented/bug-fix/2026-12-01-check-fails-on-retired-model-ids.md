@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Ref: shinytale/agent/nanopi#919
+Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921
 
 Related: [Baseten GLM text-only fix](2026-11-29-baseten-glm-text-only-follows-catalog.md), [Qwen token plan effort drift](2026-11-29-qwen-token-plan-deepseek-low-effort-drift.md)
 
@@ -20,7 +20,16 @@ The retired IDs and their replacements:
 - `anthropic:claude-sonnet-4-5` (53 sites): budget-based reasoning tests keep their semantics by
   moving to `claude-opus-4-5` (also budget-based, no `forceAdaptiveThinking`); generic usages move
   to `claude-sonnet-4-6`. Non-catalog string references such as the large-session fixture, mock
-  model objects, and Bedrock IDs are left untouched.
+  model objects, and Bedrock IDs are left untouched. Two `providers.test.ts` capability assertions
+  (`mid-conversation system messages` and `in-context compaction` unsupported lists) were missed
+  in the first pass: they use `claude-sonnet-4-5` indirectly through a typed `[provider, modelId]`
+  tuple, so `tsc` accepted them but `getModel` returned `undefined` at runtime and vitest failed
+  with `.toHaveProperty() ... got undefined`. Both are retargeted to `claude-sonnet-4-6` as well.
+  `packages/coding-agent/test/cache-warmer.test.ts` also failed at runtime: its `budgetModel`
+  was retargeted to `claude-sonnet-4-6` in the first pass, but that model uses adaptive thinking
+  (`forceAdaptiveThinking: true`) and is replayable, so the test's "budget-based is not replayable"
+  assertions broke. It now uses `claude-opus-4-5`, the current budget-based model that preserves
+  the original semantics.
 - `google-vertex:gemini-2.5-flash` and `google:gemini-2.5-flash`: the former is gone from the
   Vertex catalog, so that Vertex E2E moves to `gemini-3.5-flash`. The Google provider still ships
   `gemini-2.5-flash`, so its E2E is unchanged.
@@ -59,7 +68,8 @@ are left alone.
 ## Consequences
 
 - `pnpm check` passes on a fresh checkout: type checking sees only generated IDs, so no `TS2345`
-  from retired model names.
+  from retired model names. Vitest passes too: `providers.test.ts` no longer dereferences a
+  missing model from the retargeted capability tuples.
 - E2E coverage that needs credentials still skips without API keys, but the selected IDs now exist
   in the generated catalogs; budget-based thinking and Groq Qwen reasoning-override coverage are
   preserved on models that still ship those behaviors.
