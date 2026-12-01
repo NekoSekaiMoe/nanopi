@@ -287,6 +287,8 @@ export interface SessionMessage {
 	internalOrigin?: string;
 	tool_calls?: ToolCallInfo[];
 	tool_result?: ToolResultInfo;
+	/** Thinking blocks of a restored assistant reply, in emission order. */
+	reasoning?: string[];
 	artifacts?: unknown;
 	images?: ImageData[];
 	/** Usage of an assistant reply; absent for every other role. */
@@ -713,6 +715,56 @@ export async function stopAllChat(): Promise<{ stopped: boolean; turns: string[]
 	return (await response.json()) as { stopped: boolean; turns: string[] };
 }
 
+/**
+ * Read a nanopi SSE stream: split on blank lines, decode each `data:` payload.
+ * Both `/chat` and `/chat/attach` use it, so a tab following a run another tab
+ * started sees exactly the events the owner sees.
+ */
+async function readSse(
+	response: Response,
+	onEvent: (event: SSEEvent) => void,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const reader = response.body?.getReader();
+	if (!reader) throw new Error("chat response has no body");
+	const decoder = new TextDecoder();
+	let buffer = "";
+	let terminal = false;
+
+	const emit = (event: SSEEvent) => {
+		if (event.type === "done" || event.type === "stopped" || event.type === "error") terminal = true;
+		onEvent(event);
+	};
+	const flush = (part: string) => {
+		const dataLine = part.split("\n").find((line) => line.startsWith("data:"));
+		if (!dataLine) return;
+		const json = dataLine.slice("data:".length).trim();
+		if (!json) return;
+		try {
+			emit(JSON.parse(json) as SSEEvent);
+		} catch {
+			/* keepalive or partial line */
+		}
+	};
+
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buffer += decoder.decode(value, { stream: true });
+		const parts = buffer.split("\n\n");
+		buffer = parts.pop() ?? "";
+		for (const part of parts) flush(part);
+	}
+	if (buffer.trim()) flush(buffer);
+
+	if (signal?.aborted) {
+		const error = new Error("chat stream aborted");
+		error.name = "AbortError";
+		throw error;
+	}
+	return terminal;
+}
+
 export async function streamChat(
 	body: StreamChatBody,
 	onEvent: (event: SSEEvent) => void,
@@ -725,55 +777,29 @@ export async function streamChat(
 		signal,
 	});
 	if (!response.ok) throw await failure(response);
+	if (!(await readSse(response, onEvent, signal))) throw new Error("chat stream ended before a terminal event");
+}
 
-	const reader = response.body?.getReader();
-	if (!reader) throw new Error("chat response has no body");
-	const decoder = new TextDecoder();
-	let buffer = "";
-	let terminal = false;
-
-	const emit = (event: SSEEvent) => {
-		if (event.type === "done" || event.type === "stopped" || event.type === "error") terminal = true;
-		onEvent(event);
-	};
-
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		buffer += decoder.decode(value, { stream: true });
-		const parts = buffer.split("\n\n");
-		buffer = parts.pop() ?? "";
-		for (const part of parts) {
-			const dataLine = part.split("\n").find((line) => line.startsWith("data:"));
-			if (!dataLine) continue;
-			const json = dataLine.slice("data:".length).trim();
-			if (!json) continue;
-			try {
-				emit(JSON.parse(json) as SSEEvent);
-			} catch {
-				/* keepalive or partial line */
-			}
-		}
-	}
-
-	if (buffer.trim()) {
-		const dataLine = buffer.split("\n").find((line) => line.startsWith("data:"));
-		const json = dataLine?.slice("data:".length).trim();
-		if (json) {
-			try {
-				emit(JSON.parse(json) as SSEEvent);
-			} catch {
-				/* ignore */
-			}
-		}
-	}
-
-	if (signal?.aborted) {
-		const error = new Error("chat stream aborted");
-		error.name = "AbortError";
-		throw error;
-	}
-	if (!terminal) throw new Error("chat stream ended before a terminal event");
+/**
+ * Follow the turn already running in a session, as a tab reopened mid-turn does.
+ * The event shape is the same as `/chat`, but this stream never owns the turn:
+ * closing it leaves the run going. A 404 means the turn settled between the
+ * caller listing it and opening the stream, so the caller just reloads.
+ */
+export async function attachChat(
+	sessionId: string,
+	onEvent: (event: SSEEvent) => void,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const query = new URLSearchParams({ session_id: sessionId });
+	const response = await fetch(`/chat/attach?${query}`, {
+		headers: authHeaders(),
+		signal,
+	});
+	if (response.status === 404) return false;
+	if (!response.ok) throw await failure(response);
+	await readSse(response, onEvent, signal);
+	return true;
 }
 
 export async function respondPermission(

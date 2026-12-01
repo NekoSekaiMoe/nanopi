@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening an existing session shows its thinking blocks again, and a tab reopened while a turn is running now follows that turn live instead of looking stopped and refusing to send (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
+
 ### Changed
 
 - The model sheet splits models into `订阅模型` and `自定义模型`, each collapsible, so models added in `models.json` are no longer mixed with the subscription catalog (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))

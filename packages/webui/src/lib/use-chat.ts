@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type ApprovalMode,
+	type ChatActiveEntry,
 	type ImageData,
 	type PlanItem,
 	type SessionMessage,
@@ -14,6 +15,7 @@ import {
 	type UserInputResponse,
 	ApiError,
 	activeTurns,
+	attachChat,
 	createSession,
 	getChatActive,
 	getSession,
@@ -149,6 +151,7 @@ function fromSessionMessages(messages: SessionMessage[]): UiMessage[] {
 		}
 		if (message.role === "assistant") {
 			const blocks: UiBlock[] = [];
+			for (const text of message.reasoning ?? []) blocks.push({ kind: "reasoning", text });
 			if (message.content) blocks.push({ kind: "text", text: message.content });
 			for (const call of message.tool_calls ?? []) {
 				blocks.push({
@@ -347,6 +350,9 @@ export function useChat({
 	const [lastCost, setLastCost] = useState<TurnCost | null>(null);
 
 	const abortRef = useRef<AbortController | null>(null);
+	// Stream of a turn this tab did not start (reopened mid-run). Detaching it
+	// never stops the run: only the tab that started a turn owns its abort.
+	const attachAbortRef = useRef<AbortController | null>(null);
 	const requestIdRef = useRef<string | null>(null);
 	const sessionIdRef = useRef<string | null>(null);
 	const generationRef = useRef(0);
@@ -378,6 +384,8 @@ export function useChat({
 		const owner = sessionIdRef.current;
 		abortRef.current?.abort();
 		abortRef.current = null;
+		attachAbortRef.current?.abort();
+		attachAbortRef.current = null;
 		requestIdRef.current = null;
 		// Stop only the turn this hook started: the daemon matches the request id
 		// (and the session that owns it), so leaving this session no longer aborts a
@@ -386,7 +394,7 @@ export function useChat({
 	}, []);
 
 	const loadSession = useCallback(
-		async (id: string) => {
+		async (id: string, followRunning = true) => {
 			if (!projectHash) return;
 			const generation = generationRef.current + 1;
 			generationRef.current = generation;
@@ -401,7 +409,10 @@ export function useChat({
 			setLoading(true);
 			setCurrentSession(id);
 			try {
-				const detail = await getSession(projectHash, id);
+				const [detail, entries] = await Promise.all([
+					getSession(projectHash, id),
+					getChatActive(),
+				]);
 				if (generationRef.current !== generation) return;
 				setMessages(fromSessionMessages(detail.messages));
 				setStats(detail.stats);
@@ -416,6 +427,38 @@ export function useChat({
 				const url = new URL(window.location.href);
 				url.searchParams.set("session", id.slice(0, 8));
 				window.history.replaceState(null, "", url.toString());
+				// A turn that outlived the tab is running on the daemon now. Stream it
+				// into a fresh bubble instead of leaving a stopped-looking transcript.
+				const running = followRunning
+					? activeTurns(entries).find((item) => sessionIdMatches(item.session_id, id))
+					: undefined;
+				if (running) {
+					const controller = new AbortController();
+					attachAbortRef.current = controller;
+					setMessages((current) => [
+						...current,
+						{ id: randomId(), role: "assistant", blocks: [], createdAt: Date.now() },
+					]);
+					setStreaming(true);
+					try {
+						await attachChat(id, (event) => onSseEvent(event, generation, id), controller.signal);
+					} catch {
+						/* a dropped follow just reloads below */
+					} finally {
+						if (generationRef.current === generation) {
+							attachAbortRef.current = null;
+							setStreaming(false);
+						}
+					}
+					// The stream ended (settled or dropped): reload the transcript it
+					// wrote, so the final text, plan and usage all land.
+					if (generationRef.current === generation) {
+						// Reload the settled transcript, but never re-attach here: if the
+						// user pressed Stop, the run is still going on its owner's tab.
+						await loadSession(id, false);
+					}
+					return;
+				}
 			} catch (cause) {
 				if (generationRef.current === generation) {
 					setError(turnErrorFrom(cause));
@@ -819,6 +862,10 @@ export function useChat({
 		const owner = sessionIdRef.current ?? "";
 		abortRef.current?.abort();
 		abortRef.current = null;
+		// A followed turn is stopped by detaching this tab's view; the run itself
+		// belongs to the tab that started it, so there is no request id to stop.
+		attachAbortRef.current?.abort();
+		attachAbortRef.current = null;
 		requestIdRef.current = null;
 		setStreaming(false);
 		setPermission(null);

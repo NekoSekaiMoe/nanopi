@@ -269,6 +269,45 @@ describe("webui per-session turn lock (#601)", () => {
 		await untilActive((turns) => turns.length === 0);
 	});
 
+	it("lets a reopened tab follow a running turn without aborting it (#938)", async () => {
+		const session = await createSession();
+		expect((await openTurn({ message: "hold", session_id: session, request_id: "turn-a" })).status).toBe(200);
+		await untilActive((turns) => turns.length === 1);
+
+		// A second tab riding the turn gets the same SSE head; closing its response
+		// must not abort the run the first tab started.
+		const follower = new AbortController();
+		const attached = await fetch(`${base}/chat/attach?session_id=${session}`, {
+			headers: { authorization: `Bearer ${token}` },
+			signal: follower.signal,
+		});
+		expect(attached.status).toBe(200);
+		const reader = attached.body?.getReader();
+		expect(reader).toBeTruthy();
+		const decoder = new TextDecoder();
+		let head = "";
+		while (!head.includes("session_assigned")) {
+			const { done, value } = await reader!.read();
+			if (done) break;
+			head += decoder.decode(value, { stream: true });
+		}
+		expect(head).toContain("session_assigned");
+		expect(head).toContain(session);
+
+		// The follower disconnects; the turn must still be listed as running.
+		follower.abort();
+		expect((await api("/chat/active")).body).toHaveLength(1);
+
+		await api("/chat/stop-all", { method: "POST" });
+		await untilActive((turns) => turns.length === 0);
+	});
+
+	it("answers 404 when nothing is running to attach to", async () => {
+		const session = await createSession();
+		const { status } = await api(`/chat/attach?session_id=${session}`);
+		expect(status).toBe(404);
+	});
+
 	it("stops every running turn through /chat/stop-all", async () => {
 		const first = await createSession();
 		const second = await createSession();

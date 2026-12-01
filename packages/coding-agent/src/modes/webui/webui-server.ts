@@ -192,6 +192,8 @@ interface WebuiSessionMessage {
 	synthetic?: boolean;
 	tool_calls?: { id: string; name: string; arguments: string; display: string }[];
 	tool_result?: { call_id: string; success: boolean; summary: string; line_count: number };
+	/** Thinking blocks of a restored assistant reply, in the order the model emitted them. */
+	reasoning?: string[];
 	images?: { media_type: string; data: string }[];
 	/** What this assistant reply was billed for; absent outside assistant replies. */
 	usage?: WebuiTurnUsage;
@@ -252,6 +254,8 @@ interface WebuiTurn {
 	/** Id the browser sent on `/chat`; `/chat/active` reports it and `/chat/stop` matches it. */
 	turnId: string;
 	attach(req: IncomingMessage, res: ServerResponse): void;
+	/** Attach a read-only stream to a turn another tab started; never aborts it. */
+	follow(req: IncomingMessage, res: ServerResponse): void;
 	runDetached(): void;
 }
 
@@ -785,12 +789,20 @@ function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 					display: `${call.name} ${JSON.stringify(call.arguments).slice(0, 200)}`,
 				};
 			});
+		// The live stream sends thinking as `reasoning` events; the transcript keeps
+		// it as `thinking` content blocks. Carry both across so a reloaded reply
+		// still shows its process group instead of only the final text.
+		const reasoning = assistant.content
+			.filter((part) => part.type === "thinking")
+			.map((part) => (part as { thinking: string }).thinking)
+			.filter((text) => typeof text === "string" && text.length > 0);
 		return {
 			role: "assistant",
 			content: assistant.content
 				.filter((part) => part.type === "text")
 				.map((part) => (part as { text: string }).text)
 				.join(""),
+			...(reasoning.length ? { reasoning } : {}),
 			// A conversation can span several models; each reply names the one that
 			// produced it, so the transcript and the model list agree.
 			...(assistant.provider && assistant.model ? { provider: `${assistant.provider}/${assistant.model}` } : {}),
@@ -1307,6 +1319,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// process, so two tabs on different sessions both run; a second turn on the
 	// same session is refused because one AgentSession serves one run.
 	const runningTurns = new Map<string, TurnHolder>();
+	// The turn objects behind the holders above, so a tab reopening a session can
+	// attach a read-only stream to a turn it did not start. Removed at settle.
+	const runningTurnObjects = new Map<string, WebuiTurn>();
 	// Runtimes opened for sessions other than the process's own (see
 	// openRuntimeAt). Keyed by session file path, so two tabs on the same session
 	// share one object instead of opening it twice.
@@ -1770,6 +1785,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// leave an older turn settling after its session already accepted a new one.
 			if (runningTurns.get(session.sessionId)?.turn_id === opts.turnId) {
 				runningTurns.delete(session.sessionId);
+				runningTurnObjects.delete(session.sessionId);
 			}
 			// Wake `/chat/active` long polls: the snapshot they are parked on changed.
 			notifyTurnChange();
@@ -1844,6 +1860,35 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 						if (!res.writableEnded) res.end();
 					});
 				});
+			},
+			follow(req, res) {
+				// A second tab reopening a running session has no stream of its own: it
+				// reads the transcript once and then follows this turn's events. Unlike
+				// `attach`, closing this response never aborts the run - the tab that
+				// started the turn owns it.
+				let opened = false;
+				const send = (event: SseEvent) => {
+					if (res.writableEnded) return;
+					if (!opened) {
+						opened = true;
+						res.writeHead(200, {
+							"content-type": "text/event-stream; charset=utf-8",
+							"cache-control": "no-cache",
+							connection: "keep-alive",
+						});
+					}
+					res.write(`data: ${JSON.stringify(event)}\n\n`);
+				};
+				const model = session.model ?? ({ provider: "", id: "" } as Model<any>);
+				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
+				send({ type: "session_assigned", session_id: session.sessionId });
+				const unsubscribe = attachEvents(send);
+				const finishFollow = () => {
+					unsubscribe();
+					if (!res.writableEnded) res.end();
+				};
+				void cleared.then(finishFollow);
+				req.on("close", finishFollow);
 			},
 			runDetached() {
 				// A turn nobody reads still has to settle: wait for it, then let the queue go.
@@ -1936,7 +1981,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const turnId = body.request_id ?? randomBytes(8).toString("hex");
 		runningTurns.set(key, { turn_id: turnId, session_id: key, started_at: Date.now() });
 		notifyTurnChange();
-		return beginTurn(target, body, { abortOnDetach: true, turnId });
+		const turn = beginTurn(target, body, { abortOnDetach: true, turnId });
+		runningTurnObjects.set(key, turn);
+		return turn;
 	}
 
 	/**
@@ -2467,6 +2514,28 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			startTurnOn(target, targetId, chatBody).attach(req, res);
+			return;
+		}
+		// Follow a turn another tab started, without owning it. A tab reopened
+		// mid-turn loads the transcript once from disk and then rides this stream,
+		// so it shows the running answer live instead of a stopped snapshot. Closing
+		// this response never aborts the turn: the tab that started it still owns it.
+		if (path === "/chat/attach" && req.method === "GET") {
+			const wanted = url.searchParams.get("session_id") ?? "";
+			let match: WebuiTurn | undefined;
+			if (wanted) {
+				for (const [sessionId, turn] of runningTurnObjects) {
+					if (sameSessionId(sessionId, wanted)) {
+						match = turn;
+						break;
+					}
+				}
+			}
+			if (!match) {
+				json(res, 404, { error: "no running turn in this session" });
+				return;
+			}
+			match.follow(req, res);
 			return;
 		}
 		// Stop one turn. `session_id` picks the session (without it the process's own

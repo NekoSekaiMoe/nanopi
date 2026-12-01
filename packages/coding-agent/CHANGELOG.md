@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 - Fixed the webui refusing the first turn of a new session with `session ... not found`. The agent now recognizes the active in-memory session before looking for its transcript on disk (issue [#936](https://cnb.cool/shinytale/agent/nanopi/-/issues/936))
 - Skill-file reads no longer leave a `Read …/SKILL.md` row in the transcript. The skill body is already shown when it is invoked, so the extra exploration row was noise (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
 - Fixed the webui model list showing only `github-copilot/auto` instead of the signed-in subscription catalog. Generated chat models carry `type: "chat"`, which the webui list merge mistakenly treated as a non-chat model and dropped (issue [#929](https://cnb.cool/shinytale/agent/nanopi/-/issues/929))
