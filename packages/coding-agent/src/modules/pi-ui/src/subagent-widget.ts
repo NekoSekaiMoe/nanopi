@@ -227,12 +227,6 @@ export function skinSubagentWidget(ui: ModuleUIContext): void {
   });
 }
 
-/** Skill files are loaded into context as part of invocation, not exploration worth showing. */
-export function isSkillRead(input: Record<string, unknown>): boolean {
-  const path = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
-  return /(^|[/\\])SKILL\.md$/i.test(path);
-}
-
 /** Input fields that name what an exploration call looked at. */
 function exploreDetail(name: string, input: Record<string, unknown>): string {
   const first = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -259,7 +253,11 @@ export function installExploringBlock(pi: ModuleApi): void {
       return;
     }
     if (event.isError) return;
-    if (name === "read" && isSkillRead(event.input)) return;
+    // A read's own `• Read <path>` row already covers the call when it happens.
+    // This handler replays finished exploration at the start of the NEXT prompt
+    // (`deliverAs: "nextTurn"`), so a read row here lands after the user's new
+    // message and before the agent answers. Keep the inline row, drop the replay.
+    if (name === "read") return;
     const theme = ctx.ui.theme;
     const calls = name === "subagent"
       ? exploringCalls(

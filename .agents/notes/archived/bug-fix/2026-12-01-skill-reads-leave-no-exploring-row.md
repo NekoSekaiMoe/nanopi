@@ -1,6 +1,7 @@
 # Agent Note: SKILL.md reads leave no exploring row
 
 Status: implemented
+Archived: 2026-12-01
 
 Ref: shinytale/agent/nanopi#931
 
