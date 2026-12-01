@@ -6,7 +6,7 @@ import {
 	exploringHeader,
 	exploringHistoryRenderer,
 	exploringRows,
-	isSkillRead,
+	installExploringBlock,
 } from "../src/modules/pi-ui/src/subagent-widget.ts";
 import { exploreCallFor, exploringCalls } from "../src/modules/pi-ui/src/tools.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -74,11 +74,45 @@ describe("pi-ui exploring group", () => {
 		]);
 	});
 
-	test("isSkillRead matches SKILL.md on both path spellings", () => {
-		// Regression for #931: skill loads must not leave a Read row in the transcript.
-		expect(isSkillRead({ path: "/home/user/.agents/skills/review-it/SKILL.md" })).toBe(true);
-		expect(isSkillRead({ file_path: "C:\\agents\\skills\\review-it\\SKILL.md" })).toBe(true);
-		expect(isSkillRead({ path: "/home/user/.agents/skills/review-it/skill.md.bak" })).toBe(false);
+	test("read replay rows stay out of the transcript while other exploration rows remain", () => {
+		// Regression for #931: `deliverAs: "nextTurn"` replays finished exploration at
+		// the start of the next prompt, so these rows land between the user's new
+		// message and the agent's answer. The inline `• Read <path>` tool row already
+		// covers a read; only the replay is suppressed.
+		const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+		const delivered: Array<{ content: string; options: unknown }> = [];
+		const pi = {
+			on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+				handlers[event] = handler;
+				return () => {};
+			},
+			sendMessage: (message: unknown, options: unknown) => {
+				delivered.push({ content: (message as { content: string }).content, options });
+			},
+		};
+		installExploringBlock(pi as never);
+		const ctx = { ui: { theme } } as never;
+		const toolResult = (toolName: string, input: Record<string, unknown>, isError = false) => ({
+			toolName,
+			input,
+			content: [],
+			details: undefined,
+			isError,
+		});
+
+		handlers.tool_result!(toolResult("read", { path: "src/index.ts" }), ctx);
+		handlers.tool_result!(toolResult("read", { file_path: "SKILL.md" }), ctx);
+		expect(delivered).toEqual([]);
+
+		handlers.tool_result!(toolResult("ls", { path: "packages" }), ctx);
+		expect(delivered).toHaveLength(1);
+		expect(stripAnsi(delivered[0]!.content)).toBe("    List packages");
+		expect(delivered[0]!.options).toEqual({ deliverAs: "nextTurn" });
+
+		// A failed read still gets a plain error row from the tool renderer, so no
+		// exploration row is needed here either.
+		handlers.tool_result!(toolResult("read", { path: "src/index.ts" }, true), ctx);
+		expect(delivered).toHaveLength(1);
 	});
 
 	test("history rows render as flat rows, not the labeled [pi-ui-exploring] panel", () => {
