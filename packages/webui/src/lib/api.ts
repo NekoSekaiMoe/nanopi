@@ -274,6 +274,9 @@ export interface SessionStats {
 		context_window: number;
 		percent: number | null;
 		breakdown?: ContextSegment[];
+		message_count?: number;
+		compact_threshold?: number;
+		provider_input?: number;
 	};
 }
 

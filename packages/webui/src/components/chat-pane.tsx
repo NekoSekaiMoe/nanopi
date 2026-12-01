@@ -310,13 +310,17 @@ function ContextMeter({
 	const segments: ContextSegment[] = usage?.breakdown ?? [];
 	const used = usage?.tokens ?? null;
 	const window = usage?.context_window ?? 0;
-	const usedLabel = used === null || window <= 0 ? "?" : `${formatTokens(used)} / ${formatTokens(window)}`;
+	const percent = used !== null && window > 0 ? (used / window) * 100 : usage?.percent ?? null;
+	const usedLabel =
+		used === null || window <= 0
+			? "?"
+			: `${formatTokens(used)} / ${formatTokens(window)}${percent !== null ? ` (${percent.toFixed(1)}%)` : ""}`;
 	const detail = segments
 		.map((segment) => `${segment.label} ${formatTokens(segment.tokens)}`)
 		.join(" · ");
 	const widths = contextSegmentWidths(segments);
 
-	if (!stats && !unavailable && !turn) return null;
+	if (!stats && !unavailable && !turn && !usage) return null;
 
 	return (
 		<div className="mx-auto w-full max-w-[840px] px-4 pt-2 sm:px-6 lg:px-10">
@@ -353,6 +357,12 @@ function ContextMeter({
 
 			{open ? (
 				<div className="mt-1 space-y-1 rounded-xl px-1 pb-1 text-caption text-muted-foreground">
+					{usage?.message_count !== undefined ? (
+						<div className="flex items-center justify-between gap-2 py-0.5">
+							<span>{t("消息数")}</span>
+							<span className="tabular-nums">{usage.message_count}</span>
+						</div>
+					) : null}
 					{segments.map((segment) => (
 						<div key={segment.key} className="flex items-center gap-2 py-0.5">
 							<span className="size-2 shrink-0 rounded-full" style={{ background: segment.color }} />
@@ -360,6 +370,30 @@ function ContextMeter({
 							<span className="shrink-0 tabular-nums">{formatTokens(segment.tokens)}</span>
 						</div>
 					))}
+					{usage?.compact_threshold ? (
+						<div className="flex items-center justify-between gap-2 py-0.5">
+							<span>{t("自动压缩阈值")}</span>
+							<span className="tabular-nums">{formatTokens(usage.compact_threshold)}</span>
+						</div>
+					) : null}
+					{usage?.provider_input ? (
+						<div className="flex items-center justify-between gap-2 py-0.5">
+							<span>{t("供应商输入")}</span>
+							<span className="tabular-nums">{formatTokens(usage.provider_input)}</span>
+						</div>
+					) : null}
+					{hit !== null ? (
+						<div className="flex items-center justify-between gap-2 py-0.5">
+							<span>{t("Cache 命中率")}</span>
+							<span className="tabular-nums">{Math.round(hit * 100)}%</span>
+						</div>
+					) : null}
+					{stats?.cache_read ? (
+						<div className="flex items-center justify-between gap-2 py-0.5">
+							<span>{t("Cache 读取")}</span>
+							<span className="tabular-nums">{formatTokens(stats.cache_read)}</span>
+						</div>
+					) : null}
 					{segments.length === 0 ? (
 						<div className="py-0.5">{t("上下文压缩过，会话累计无法从记录重建")}</div>
 					) : null}
