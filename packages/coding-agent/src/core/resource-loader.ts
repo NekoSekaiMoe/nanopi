@@ -332,11 +332,17 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return this.extensionsResult;
 	}
 
+	/** Names disabled in settings plus names passed by the caller as overrides. */
+	private disabledModuleNames(): Set<string> {
+		return new Set([...(this.settingsManager.getSettings().modules?.disabled ?? []), ...this.disabledModules]);
+	}
+
 	/** Run module factories once; later calls reuse the result (modules are static). */
 	private async loadModulesOnce(modules: SessionModule[] = this.staticModules): Promise<LoadModulesResult> {
 		if (!this.modulesLoaded) {
+			const disabled = this.disabledModuleNames();
 			this.extensionsResult = await loadModules(
-				modules.filter((module) => !this.disabledModules.has(module.name)),
+				modules.filter((module) => !disabled.has(module.name)),
 				this.cwd,
 				this.eventBus,
 			);
@@ -360,7 +366,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.diskModuleErrors.push({ path, error: "no module file at this path" });
 		}
 		const { modules, errors } = await loadDiskModules(scan.files);
-		const enabled = modules.filter((module) => !this.disabledModules.has(module.name));
+		const disabled = this.disabledModuleNames();
+		const enabled = modules.filter((module) => !disabled.has(module.name));
 		this.diskModuleErrors.push(...errors);
 		const failed = new Map(errors.map((error) => [error.path, error.error]));
 		for (const file of scan.files) {
@@ -550,10 +557,25 @@ export class DefaultResourceLoader implements ResourceLoader {
 		if (options?.resolveProjectTrust) {
 			// Modules are code and trusted by construction; the pre-trust pass only
 			// exists so project_trust handlers (e.g. --yolo) can answer before
-			// project-local files load.
-			const modulesResult = await this.loadModulesOnce();
+			// project-local files load. Only global settings are decided here: a
+			// project's `modules.disabled` cannot be honoured before the project is
+			// trusted. The result is a bootstrap: dispose it and load again below
+			// once the final, merged settings are available.
+			await this.settingsManager.reload();
+			const preTrustDisabled = new Set([
+				...(this.settingsManager.getGlobalSettings().modules?.disabled ?? []),
+				...this.disabledModules,
+			]);
+			const modulesResult = await loadModules(
+				this.staticModules.filter((module) => !preTrustDisabled.has(module.name)),
+				this.cwd,
+				this.eventBus,
+			);
 			const projectTrusted = await options.resolveProjectTrust({ modulesResult });
 			this.settingsManager.setProjectTrusted(projectTrusted);
+			for (const module of modulesResult.modules) {
+				await module.dispose?.();
+			}
 		}
 
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.

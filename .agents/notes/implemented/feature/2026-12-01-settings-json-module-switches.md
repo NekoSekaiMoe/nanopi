@@ -24,8 +24,10 @@ decide its module set. `--modules` still narrows the build's set and cannot
 re-enable a disabled name.
 
 The filter lives in `DefaultResourceLoader.loadModulesOnce` and
-`withDiskModules`, at the point where module objects enter the registry. Doing
-it before `loadModules()` keeps a disabled factory from registering tools,
+`withDiskModules`, at the point where module objects enter the registry. The
+pre-trust bootstrap has its own load pass; see
+[modules.disabled before project trust](../bug-fix/2026-12-02-modules-disabled-pretrust-bootstrap.md).
+Doing it before `loadModules()` keeps a disabled factory from registering tools,
 commands, flags, or handlers, and keeps the module out of `getModuleNames()`,
 which subagents inherit.
 
