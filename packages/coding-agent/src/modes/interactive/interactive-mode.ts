@@ -2132,7 +2132,7 @@ export class InteractiveMode {
 		return {
 			// The registry wraps this context with its channel host, so a direct
 			// call is only reachable in tests that bypass setUIContext().
-			channel: () => ({ update: () => {}, transform: () => () => {} }),
+			channel: () => ({ update: () => {}, transform: () => () => {}, subscribe: () => () => {} }),
 			select: (title, options, opts) =>
 				this.extensionDialogQueue(() => this.showExtensionSelector(title, options, opts)),
 			confirm: (title, message, opts) =>

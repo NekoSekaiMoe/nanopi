@@ -14,6 +14,7 @@ import type {
 	ModelInfo,
 	PlanItem,
 	SessionStats,
+	SubagentJob,
 	UserInputRequestEvent,
 	UserInputResponse,
 } from "@/lib/api";
@@ -55,6 +56,7 @@ export function ChatPane({
 	permission,
 	userInput,
 	plan,
+	subagents,
 	stats,
 	statsUnavailable,
 	lastCost,
@@ -91,6 +93,7 @@ export function ChatPane({
 	permission: PendingPermission | null;
 	userInput: UserInputRequestEvent | null;
 	plan: PlanItem[];
+	subagents: SubagentJob[];
 	/** Session usage as the transcript counts it; absent for an empty session. */
 	stats?: SessionStats;
 	/** Why a restored transcript reports no totals (it compacted). */
@@ -213,6 +216,8 @@ export function ChatPane({
 								{notice}
 							</Banner>
 						) : null}
+
+						<SubagentCard jobs={subagents} />
 
 						<PlanCard items={plan} streaming={streaming} />
 
@@ -500,6 +505,65 @@ function Welcome({
 					))}
 				</div>
 			)}
+		</div>
+	);
+}
+
+/**
+ * Live subagent jobs. The card collapses once every job has settled, so a run
+ * that finished does not sit in the composer dock forever.
+ */
+export function SubagentCard({ jobs }: { jobs: SubagentJob[] }) {
+	const [reopened, setReopened] = useState(false);
+	const active = jobs.filter((job) => job.status === "running" || job.status === "queued");
+	if (jobs.length === 0) return null;
+	const collapsed = active.length === 0 && !reopened;
+
+	return (
+		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+			<div className="rounded-2xl border border-border bg-card p-3.5">
+				<button
+					type="button"
+					onClick={() => setReopened((value) => !value)}
+					aria-expanded={!collapsed}
+					className="flex w-full items-center gap-2 text-left text-control text-cop-title"
+				>
+					{active.length > 0 ? (
+						<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" />
+					) : null}
+					<span className="min-w-0 flex-1 truncate">
+						{t("子代理")} {active.length > 0 ? active.map((job) => job.scope).join(" · ") : `${jobs.length} ${t("个任务已完成")}`}
+					</span>
+					<ChevronRight className={cn("size-4 shrink-0 transition-transform", !collapsed && "rotate-90")} strokeWidth={1.75} />
+				</button>
+				{!collapsed ? (
+					<div className="mt-2 space-y-1">
+						{jobs.map((job) => (
+							<div key={job.id} className="rounded-xl bg-muted px-3 py-2">
+								<div className="flex items-center gap-2 text-caption text-muted-foreground">
+									<span className="font-mono">{job.id}</span>
+									<span>{job.status}</span>
+									{job.elapsed ? <span>{job.elapsed}</span> : null}
+									{job.toolUses !== undefined ? <span>{job.toolUses} tools</span> : null}
+								</div>
+								<p className="mt-1 text-control text-foreground whitespace-pre-wrap break-words">
+									{job.scope}
+								</p>
+								{job.recentActivities?.length ? (
+									<p className="mt-1 text-caption text-muted-foreground whitespace-pre-wrap break-words">
+										{job.recentActivities.at(-1)}
+									</p>
+								) : null}
+								{job.report ? (
+									<pre className="mt-1 max-h-48 overflow-auto text-caption leading-[1.6] text-muted-foreground whitespace-pre-wrap break-words">
+										{job.report}
+									</pre>
+								) : null}
+							</div>
+						))}
+					</div>
+				) : null}
+			</div>
 		</div>
 	);
 }
