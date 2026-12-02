@@ -8,6 +8,7 @@ import {
 	type PlanItem,
 	type SessionMessage,
 	type SessionStats,
+	type SubagentJob,
 	type SSEEvent,
 	type TurnStats,
 	type TurnUsage,
@@ -64,6 +65,11 @@ export interface ReasoningBlock {
 	text: string;
 }
 
+export interface SubagentBlock {
+	kind: "subagent";
+	job: SubagentJob;
+}
+
 export interface ToolBlock {
 	kind: "tool";
 	id: string;
@@ -76,7 +82,7 @@ export interface ToolBlock {
 	progress?: string;
 }
 
-export type UiBlock = TextBlock | ReasoningBlock | ToolBlock;
+export type UiBlock = TextBlock | ReasoningBlock | ToolBlock | SubagentBlock;
 
 export interface UiMessage {
 	id: string;
@@ -170,6 +176,23 @@ function fromSessionMessages(messages: SessionMessage[]): UiMessage[] {
 				blocks,
 				provider: message.provider,
 				usage: message.usage,
+				createdAt: message.created_at,
+			});
+			continue;
+		}
+		if (message.role === "subagent") {
+			const job: SubagentJob = message.subagent ?? {
+				id: randomId(),
+				status: "completed",
+				elapsed: "",
+				scope: "subagent",
+				detail: "",
+				report: message.content,
+			};
+			out.push({
+				id: randomId(),
+				role: "assistant",
+				blocks: [{ kind: "subagent", job: { ...job, report: message.content || job.report } }],
 				createdAt: message.created_at,
 			});
 			continue;
@@ -340,6 +363,8 @@ export function useChat({
 	const [permission, setPermission] = useState<PendingPermission | null>(null);
 	const [userInput, setUserInput] = useState<UserInputRequestEvent | null>(null);
 	const [plan, setPlan] = useState<PlanItem[]>([]);
+	/** Live subagent jobs, mirrored from the daemon's widget snapshots. */
+	const [subagents, setSubagents] = useState<SubagentJob[]>([]);
 	const [approvalMode, setApprovalModeState] = useState<ApprovalMode>("standard");
 	// Session usage as the transcript counts it; undefined until a reply exists.
 	const [stats, setStats] = useState<SessionStats | undefined>(undefined);
@@ -357,16 +382,17 @@ export function useChat({
 	const sessionIdRef = useRef<string | null>(null);
 	const generationRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
-	// Set by the SSE `done` handler, read by the `finally` that runs after it: the
+	// Set by the SSE `done`/`stopped` handlers, read by the `finally` that runs after them: the
 	// turn's totals are fetched once, at settle, not in the event handler (which
 	// would race the transcript write the daemon is still doing).
 	const turnSettledRef = useRef(false);
 
 	/** Read the session's usage back from the daemon; a failure just keeps the last one. */
-	const refreshStats = useCallback(async (id: string) => {
+	const refreshStats = useCallback(async (id: string, generation: number) => {
 		if (!projectHash) return;
 		try {
 			const detail = await getSession(projectHash, id);
+			if (generationRef.current !== generation) return;
 			setStats(detail.stats);
 			setStatsUnavailable(detail.stats_unavailable);
 		} catch {
@@ -403,6 +429,7 @@ export function useChat({
 			setPermission(null);
 			setUserInput(null);
 			setPlan([]);
+			setSubagents([]);
 			setError(null);
 			setLastCost(null);
 			artifactRef.current = null;
@@ -477,6 +504,7 @@ export function useChat({
 		setPermission(null);
 		setUserInput(null);
 		setPlan([]);
+		setSubagents([]);
 		setError(null);
 		setStats(undefined);
 		setStatsUnavailable(undefined);
@@ -525,6 +553,29 @@ export function useChat({
 					),
 				);
 				break;
+			case "subagents":
+				setSubagents(event.jobs);
+				break;
+			case "subagent_report": {
+				const reported = event.message;
+				const job: SubagentJob = reported.subagent ?? {
+					id: randomId(),
+					status: "completed",
+					elapsed: "",
+					scope: "subagent",
+					detail: "",
+					report: reported.content,
+				};
+				setMessages((current) => [
+					...current,
+					{
+						id: randomId(),
+						role: "assistant",
+						blocks: [{ kind: "subagent", job: { ...job, report: reported.content || job.report } }],
+					},
+				]);
+				break;
+			}
 			case "tool_start":
 				setMessages((current) =>
 					updateLastAssistant(current, (blocks) => [
@@ -643,9 +694,16 @@ export function useChat({
 				);
 				break;
 			case "stopped":
+				turnSettledRef.current = true;
 				setStreaming(false);
 				break;
 			case "done":
+				turnSettledRef.current = true;
+				if (event.stats) {
+					const cost = turnCostOf(event.stats);
+					setLastCost(cost);
+					setMessages((current) => attachTurnCost(current, cost));
+				}
 				setStreaming(false);
 				setPermission(null);
 				setUserInput(null);
@@ -772,6 +830,10 @@ export function useChat({
 					setStreaming(false);
 					if (abortRef.current === controller) abortRef.current = null;
 					if (requestIdRef.current === requestId) requestIdRef.current = null;
+					const settledSession = sessionIdRef.current ?? targetSession;
+					if (turnSettledRef.current && settledSession) {
+						await refreshStats(settledSession, generation);
+					}
 				}
 			}
 		},
@@ -780,6 +842,7 @@ export function useChat({
 			onSessionsChanged,
 			onTurnDone,
 			provider,
+			refreshStats,
 			setCurrentSession,
 			streaming,
 			workingDir,
@@ -942,6 +1005,7 @@ export function useChat({
 		permission,
 		userInput,
 		plan,
+		subagents,
 		approvalMode,
 		stats,
 		statsUnavailable,

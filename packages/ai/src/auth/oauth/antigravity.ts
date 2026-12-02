@@ -24,7 +24,7 @@
 import { clientHeaders } from "../../api/antigravity-request.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
-import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
 // Antigravity desktop client — a public OAuth client, so the secret ships with every install.
@@ -52,37 +52,11 @@ const ONBOARD_ATTEMPTS = 5;
 const ONBOARD_POLL_MS = 2000;
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 
-/** State nonce round-tripped through the browser and the manual redirect URL. */
+/** State nonce round-tripped through the browser callback. */
 function generateState(): string {
 	const bytes = new Uint8Array(32);
 	crypto.getRandomValues(bytes);
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * Accepts a full redirect URL, a bare `code=...` / `code#state` fragment, or the code itself.
- */
-function parseRedirectInput(input: string): { code?: string; state?: string } {
-	const value = input.trim();
-	if (!value) return {};
-	try {
-		const url = new URL(value);
-		return {
-			code: url.searchParams.get("code") ?? undefined,
-			state: url.searchParams.get("state") ?? undefined,
-		};
-	} catch {
-		// not a URL
-	}
-	if (value.includes("#")) {
-		const [code, state] = value.split("#", 2);
-		return { code, state };
-	}
-	if (value.includes("code=")) {
-		const params = new URLSearchParams(value.split("?")[1] ?? value);
-		return { code: params.get("code") ?? undefined, state: params.get("state") ?? undefined };
-	}
-	return { code: value };
 }
 
 type ProjectLookup = { projectId: string; tierId?: string };
@@ -258,11 +232,14 @@ async function loginAntigravity(interaction: ProviderAuthInteraction): Promise<O
 			complete: async (code) => code,
 			signal: interaction.signal,
 		});
-	// Without a callback server, login continues with the pasted redirect URL.
+	// Sign-in completes through the loopback callback. A second attempt on a free port covers
+	// the common case where another app holds the preferred port.
 	const callback = await startCallbackServer(CALLBACK_PORT)
 		.catch(() => startCallbackServer(0))
-		.catch(() => undefined);
-	const redirectUri = callback?.redirectUri ?? `http://localhost:${CALLBACK_PORT}${CALLBACK_PATH}`;
+		.catch(() => {
+			throw new Error("Antigravity sign-in needs a local callback port; none could be opened.");
+		});
+	const redirectUri = callback.redirectUri;
 
 	try {
 		const authParams = new URLSearchParams({
@@ -279,22 +256,10 @@ async function loginAntigravity(interaction: ProviderAuthInteraction): Promise<O
 		interaction.notify({
 			type: "auth_url",
 			url: `${AUTHORIZE_URL}?${authParams.toString()}`,
-			instructions:
-				"Complete login in your browser. If the browser is on another machine, paste the final redirect URL here.",
+			instructions: "Complete login in your browser. nanopi will save the credentials and finish automatically.",
 		});
 
-		const result = await waitForCallbackOrManualInput(interaction, callback, {
-			message: "Complete login in your browser, or paste the redirect URL here:",
-			placeholder: redirectUri,
-		});
-		let code: string | undefined;
-		if (result.type === "callback") {
-			code = result.value;
-		} else {
-			const parsed = parseRedirectInput(result.input);
-			if (parsed.state && parsed.state !== state) throw new Error("Antigravity OAuth state mismatch");
-			code = parsed.code;
-		}
+		const code = await callback.wait();
 		if (!code) throw new Error("Missing authorization code");
 		interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
 		const tokens = await requestTokens(
@@ -321,7 +286,7 @@ async function loginAntigravity(interaction: ProviderAuthInteraction): Promise<O
 		if (interaction.signal.aborted) throw new Error("Login cancelled");
 		throw e;
 	} finally {
-		callback?.close();
+		callback.close();
 	}
 }
 

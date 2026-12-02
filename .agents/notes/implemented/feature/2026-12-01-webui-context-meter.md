@@ -4,7 +4,8 @@ Status: implemented
 
 Issue: #939
 
-Related: [`/status` 显示跨会话累计用量](2026-11-11-status-cross-session-usage-totals.md)
+Related: [`/status` 显示跨会话累计用量](2026-11-11-status-cross-session-usage-totals.md),
+[context refresh and historical estimates](../bug-fix/2026-12-02-webui-context-usage-refresh.md)
 
 ## Problem
 
@@ -16,10 +17,11 @@ was billed across turns, not what the next request will carry.
 
 ## Decision
 
-The daemon sends a live context estimate with the session detail response. The
-`AgentSession` already computes it with `getContextUsage()`, which uses the
-projection's token estimate rather than summing historical usage. The webui
-renders that estimate as a clickable `used / window` prefix in the muted usage
+The daemon sends a context estimate with the session detail response. Open
+sessions, including pooled runtimes, use `AgentSession.getContextUsage()`;
+historical sessions use the recorded model and canonical projection estimator
+without opening a runtime. Both paths use the same breakdown builder rather
+than summing historical usage. The webui renders that estimate as a clickable `used / window` prefix in the muted usage
 line below the composer, before cumulative tokens, cache rate and cost. The
 stacked bar and per-segment breakdown live in a panel above that line; opening
 it does not add height to the dock or move the todo card.
@@ -41,9 +43,10 @@ the todo card's position above the composer are unchanged.
   browsers keep working. A missing estimate prints `? / window` using the
   selected model's window when known; a mismatched window never reuses the
   previous model's estimate.
-- A restored compacted transcript has no reliable estimate, so the field stays
-  absent there. The `stats_unavailable` explanation stays visible outside the
-  disclosure. Other missing estimates say they are unavailable rather than
+- A historical transcript without an open runtime uses its recorded model's
+  catalog window. An unknown model leaves the estimate absent. A restored
+  compacted transcript has no reliable estimate, so the field stays absent there.
+  The `stats_unavailable` explanation stays visible outside the disclosure. Other missing estimates say they are unavailable rather than
   claiming the transcript compacted.
 
 ### Segment accounting

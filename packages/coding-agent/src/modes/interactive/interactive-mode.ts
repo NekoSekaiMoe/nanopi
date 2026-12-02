@@ -10,6 +10,7 @@ import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@nanopi/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@nanopi/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@nanopi/pi-ai/compat";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { extraBridge } from "@nanopi/pi-extra";
 import type {
 	AutocompleteItem,
@@ -107,6 +108,7 @@ import type {
 	ModuleUIDialogOptions,
 	ModuleWidgetOptions,
 	ProjectTrustContext,
+	TerminalInputHandler,
 	WorkingIndicatorOptions,
 } from "../../core/modules/index.ts";
 import { formatDisplayPath, getDisplaySourceInfo, getShortPath } from "../../core/resource-listing.ts";
@@ -536,7 +538,7 @@ export class InteractiveMode {
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
 	private extensionTerminalInputSubscriptions = new Set<{
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
+		handler: TerminalInputHandler;
 		unsubscribe: () => void;
 	}>();
 
@@ -2089,10 +2091,13 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addExtensionTerminalInputListener(
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
-	): () => void {
-		const subscription = { handler, unsubscribe: this.ui.addInputListener(handler) };
+	private addExtensionTerminalInputListener(handler: TerminalInputHandler): () => void {
+		const subscription = {
+			handler,
+			unsubscribe: this.ui.addInputListener((data) =>
+				handler(data, { isEditorFocused: () => this.renderer.getFocusedComponent() === this.editor }),
+			),
+		};
 		this.extensionTerminalInputSubscriptions.add(subscription);
 		return () => {
 			subscription.unsubscribe();
@@ -2127,7 +2132,7 @@ export class InteractiveMode {
 		return {
 			// The registry wraps this context with its channel host, so a direct
 			// call is only reachable in tests that bypass setUIContext().
-			channel: () => ({ update: () => {}, transform: () => () => {} }),
+			channel: () => ({ update: () => {}, transform: () => () => {}, subscribe: () => () => {} }),
 			select: (title, options, opts) =>
 				this.extensionDialogQueue(() => this.showExtensionSelector(title, options, opts)),
 			confirm: (title, message, opts) =>
@@ -5364,7 +5369,12 @@ export class InteractiveMode {
 				});
 			}
 		}
-		return options.sort((a, b) => a.name.localeCompare(b.name));
+		options.sort((a, b) => a.name.localeCompare(b.name));
+		// The two OpenAI OAuth flows are separate credentials and protocols, but the login
+		// list is one entry: Sign in with ChatGPT. Legacy stays reachable only if that
+		// flow is the only OpenAI option this build ships.
+		const preferred = options.find((option) => option.id === "openai" && option.authType === "oauth");
+		return collapseOpenAILoginProviders(options, (option) => option.id, preferred && openAILoginDisplay(preferred));
 	}
 
 	private async getLogoutProviderOptions(): Promise<AuthSelectorProvider[]> {

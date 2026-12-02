@@ -59,6 +59,48 @@ describe("createInteractiveTui", () => {
 	});
 });
 
+describe("InteractiveMode extension terminal input", () => {
+	it("reports editor focus to raw input listeners instead of treating any handler as focus", async () => {
+		const terminal = new RecordingTerminal();
+		const tui = createInteractiveTui({
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+		});
+		tui.start();
+		await terminal.waitForRender();
+		const editor = { render: () => [], invalidate: () => {} } satisfies Component;
+		const target = { render: () => [], invalidate: () => {} } satisfies Component;
+		const events: string[] = [];
+		const prototype = InteractiveMode.prototype as unknown as {
+			addExtensionTerminalInputListener(
+				this: { ui: TUI; renderer: TUI; editor: Component; extensionTerminalInputSubscriptions: Set<unknown> },
+				handler: (data: string, context: { isEditorFocused(): boolean }) => void,
+			): () => void;
+		};
+		const context = {
+			ui: tui,
+			renderer: tui,
+			editor,
+			extensionTerminalInputSubscriptions: new Set<unknown>(),
+		};
+		const unsubscribe = prototype.addExtensionTerminalInputListener.call(context, (data, inputContext) => {
+			events.push(`${data}:${inputContext.isEditorFocused()}`);
+		});
+
+		tui.setFocus(editor);
+		terminal.sendInput("\x1b[B");
+		tui.setFocus(target);
+		terminal.sendInput("\x1b[B");
+		unsubscribe();
+		terminal.sendInput("\x1b[B");
+		await terminal.waitForRender();
+		tui.stop();
+
+		expect(events).toEqual(["\x1b[B:true", "\x1b[B:false"]);
+	});
+});
+
 describe("InteractiveMode right-click paste", () => {
 	it("feeds clipboard text to the focused component as a bracketed paste", async () => {
 		clipboardMocks.readClipboardText.mockResolvedValue("clipboard text");

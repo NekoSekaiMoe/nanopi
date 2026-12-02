@@ -289,7 +289,7 @@ export async function emitProjectTrustEvent(
 }
 
 const noOpUIContext: ModuleUIContext = {
-	channel: () => ({ update: () => {}, transform: () => () => {} }),
+	channel: () => ({ update: () => {}, transform: () => () => {}, subscribe: () => () => {} }),
 	select: async () => undefined,
 	confirm: async () => false,
 	input: async () => undefined,

@@ -1,6 +1,7 @@
 # Agent Note: Read history rows do not replay before the next answer
 
 Status: implemented
+Archived: 2026-12-02
 
 Ref: shinytale/agent/nanopi#931
 

@@ -65,8 +65,22 @@ const SHELL_TOOL_NAMES = new Set(["bash", "powershell"]);
  * can issue on its own: the guideline lets it draw unprompted when the task's
  * output is an image, so the user is the one who decides whether that spend
  * happens.
+ *
+ * `subagent` is here because a child runs headless (`--output json -p`), where
+ * the gate cannot ask anyone. Delegation is the only point where a user can
+ * approve the work the child will do, so the card shows the brief and tool list
+ * before the process is spawned.
  */
-const GATED_TOOL_NAMES = new Set(["edit", "write", "bash", "powershell", "generate_image"]);
+const GATED_TOOL_NAMES = new Set(["edit", "write", "bash", "powershell", "generate_image", "subagent"]);
+
+/**
+ * `lsp_edit` writes workspace-wide only with `apply: true`; a preview changes
+ * nothing and stays outside the gate, like the other read-only LSP tools.
+ */
+function needsPermission(event: ExtraToolCallEvent): boolean {
+	if (GATED_TOOL_NAMES.has(event.toolName)) return true;
+	return event.toolName === "lsp_edit" && (event.input as Record<string, unknown>)?.apply === true;
+}
 
 const PLAN_GUIDELINE = `You are in PLAN MODE: exploration and planning only. Investigate, resolve ambiguity, and return a plan another engineer can execute without asking you anything. The repository is read-only here: edits, writes, and every shell command that is not on the read-only list are refused, and the refusal names the boundary.
 
@@ -1352,7 +1366,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		}
 
 		const sandboxNote = sandboxConfig ? describeSandboxCall(sandboxConfig, event.toolName) : undefined;
-		if (engine.yolo || gate === undefined || !gated || !GATED_TOOL_NAMES.has(event.toolName)) {
+		if (engine.yolo || gate === undefined || !gated || !needsPermission(event)) {
 			if (sandboxNote) sessionCtx?.ui.notify(sandboxNote, "info");
 			return undefined;
 		}

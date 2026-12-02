@@ -30,6 +30,7 @@ import {
 	type Usage,
 } from "@nanopi/pi-ai";
 import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { getAgentDir, getPackageDir } from "../../config.ts";
@@ -44,8 +45,13 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
-import { estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
+import { createCustomMessage } from "../../core/messages.ts";
+import type { ModelRuntime } from "../../core/model-runtime.ts";
+import type { ContextUsage } from "../../core/modules/types.ts";
 import {
+	buildSessionProjection,
 	type FileEntry,
 	parseSessionEntries,
 	type SessionEntry,
@@ -55,6 +61,7 @@ import {
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
+import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
@@ -154,12 +161,31 @@ interface WebuiSessionMeta {
 }
 
 /**
+ * One subagent job as the browser sees it. Progress and completion reports ride
+ * the widget channel `pi-subagent-mini` already writes; webui has no terminal
+ * widget, so it forwards the same snapshots over the turn's SSE stream.
+ */
+export interface WebuiSubagentJob {
+	id: string;
+	status: string;
+	elapsed: string;
+	scope: string;
+	detail: string;
+	report: string;
+	prompt?: string;
+	model?: string;
+	toolUses?: number;
+	tokens?: number;
+	recentActivities?: readonly string[];
+}
+
+/**
  * What one assistant reply was billed for, so the transcript bubble can say
  * how long it took and how many tokens it cost. `context` is the prompt the
  * request carried, which is what fills the context window; `cache_read` is the
  * part of it that a cache served.
  */
-export interface WebuiTurnUsage {
+interface WebuiTurnUsage {
 	input: number;
 	output: number;
 	cache_read: number;
@@ -189,7 +215,7 @@ export interface WebuiSessionStats {
 }
 
 interface WebuiSessionMessage {
-	role: "system" | "user" | "assistant" | "tool";
+	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
 	/** `provider/model` that produced an assistant reply. */
 	provider?: string;
@@ -201,6 +227,8 @@ interface WebuiSessionMessage {
 	images?: { media_type: string; data: string }[];
 	/** What this assistant reply was billed for; absent outside assistant replies. */
 	usage?: WebuiTurnUsage;
+	/** Job snapshot carried by a `subagent` transcript row. */
+	subagent?: WebuiSubagentJob;
 	created_at?: number;
 }
 
@@ -293,6 +321,31 @@ function modelKey(model: Model<any>): string {
  * `"<prefix> (<status>): <body>"`, so the status is recoverable without
  * wrapping every adapter's error type.
  */
+/**
+ * Browser-login provider cards for /config and /extra/oauth/providers.
+ *
+ * Both OpenAI OAuth flows use the same callback port. Show one sign-in card;
+ * logout still lists each stored credential separately.
+ */
+export async function listOAuthProviderInfos(modelRuntime: Pick<ModelRuntime, "getProviders" | "listCredentials">) {
+	const stored = new Set((await modelRuntime.listCredentials()).map((entry) => entry.providerId));
+	const providers = modelRuntime
+		.getProviders()
+		.filter((provider) => provider.auth.oauth)
+		.map((provider) => ({
+			id: provider.id,
+			name: provider.name ?? provider.id,
+			login_label: provider.auth.oauth?.loginLabel ?? undefined,
+			logged_in: stored.has(provider.id),
+		}));
+	const preferred = providers.find((provider) => provider.id === "openai");
+	return collapseOpenAILoginProviders(
+		providers,
+		(provider) => provider.id,
+		preferred && openAILoginDisplay(preferred),
+	);
+}
+
 export function describeProviderError(raw: string | undefined): { message: string; code?: number } {
 	const text = (raw ?? "").trim();
 	if (!text) return { message: "unknown provider error" };
@@ -760,6 +813,49 @@ function textOfContent(content: string | Array<{ type: string; text?: string }>)
 		.join("");
 }
 
+/** The browser wire shape of a subagent snapshot; see `WebuiSubagentJob`. */
+function subagentJobOf(job: SubagentViewEntry): WebuiSubagentJob {
+	return {
+		id: job.id,
+		status: job.status,
+		elapsed: job.elapsed,
+		scope: job.scope,
+		detail: job.detail,
+		report: job.report,
+		...(job.prompt !== undefined ? { prompt: job.prompt } : {}),
+		...(job.model !== undefined ? { model: job.model } : {}),
+		...(job.toolUses !== undefined ? { toolUses: job.toolUses } : {}),
+		...(job.tokens !== undefined ? { tokens: job.tokens } : {}),
+		...(job.recentActivities !== undefined ? { recentActivities: job.recentActivities } : {}),
+	};
+}
+
+/** `subagent-complete` custom messages are the reports a job actually delivered. */
+function subagentMessageOf(message: AgentMessage): WebuiSessionMessage | null {
+	if (message.role !== "custom") return null;
+	const custom = message as Extract<AgentMessage, { role: "custom" }>;
+	if (custom.customType !== "subagent-complete") return null;
+	const details = (custom.details ?? {}) as { jobId?: unknown; status?: unknown; scope?: unknown };
+	const content = textOfContent(custom.content);
+	return {
+		role: "subagent",
+		content,
+		...(typeof details.jobId === "string"
+			? {
+					subagent: {
+						id: details.jobId,
+						status: typeof details.status === "string" ? details.status : "unknown",
+						elapsed: "",
+						scope: typeof details.scope === "string" ? details.scope : "subagent",
+						detail: "",
+						report: content,
+					},
+				}
+			: {}),
+		created_at: custom.timestamp,
+	};
+}
+
 /** Map an AgentMessage to the webui session-message wire shape. */
 function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 	if (message.role === "user") {
@@ -813,6 +909,9 @@ function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 			...(toolCalls.length ? { tool_calls: toolCalls } : {}),
 			...(assistant.usage ? { usage: turnUsageOf(assistant.usage) } : {}),
 		};
+	}
+	if (message.role === "custom") {
+		return subagentMessageOf(message);
 	}
 	if (message.role === "toolResult") {
 		const result = message as ToolResultMessage;
@@ -885,8 +984,15 @@ function toolResultOf(entry: SessionEntry | undefined): { toolCallId: string; de
 	return { toolCallId: result.toolCallId, details: result.details };
 }
 
-/** Read a session file for GET session detail: messages, settings and the plan. */
-export function readSessionMessages(content: string): SessionDetailContent {
+/** Catalog and estimator inputs for a session that has no open runtime. */
+interface SessionContextSource {
+	getModel(provider: string, modelId: string): Model<string> | undefined;
+	settingsManager: Pick<SettingsManager, "getCompactionSettings">;
+	messageTypes: MessageTypeCodecMap;
+}
+
+/** Read a session file for GET session detail: messages, settings, plan and usage. */
+export function readSessionMessages(content: string, context?: SessionContextSource): SessionDetailContent {
 	const entries = parseSessionEntries(content);
 	const messages: WebuiSessionMessage[] = [];
 	let thinkingLevel: string | undefined;
@@ -894,13 +1000,35 @@ export function readSessionMessages(content: string): SessionDetailContent {
 		if (entry.type === "message") {
 			const mapped = toWebuiMessage(entry.message);
 			if (mapped) messages.push(mapped);
+		} else if (entry.type === "custom_message" && entry.display) {
+			const mapped = subagentMessageOf(
+				createCustomMessage(entry.customType, entry.content, entry.display, entry.details, entry.timestamp),
+			);
+			if (mapped) messages.push(mapped);
 		} else if (entry.type === "thinking_level_change") {
 			thinkingLevel = entry.thinkingLevel;
 		}
 	}
 	// The messages come from the whole file (the UI reads a conversation, not a
 	// branch), but the totals must not, so they are summed over the branch alone.
-	const stats = sessionStatsFromEntries(entries);
+	const branch = sessionBranchEntries(entries);
+	const stats = sessionStatsFromEntries(entries, branch);
+	if (stats && context) {
+		// Use the canonical projection, not billed totals or every transcript line.
+		// Reading history must not start modules or replace another tab's runtime.
+		const projection = buildSessionProjection(branch);
+		const recorded = projection.model;
+		const model = recorded ? context.getModel(recorded.provider, recorded.modelId) : undefined;
+		if (model && model.contextWindow > 0) {
+			const { tokens } = estimateProjectedContextTokens(projection, branch, context.messageTypes);
+			stats.context_usage = contextBreakdownOf(
+				{ tokens, contextWindow: model.contextWindow, percent: (tokens / model.contextWindow) * 100 },
+				projection.messages,
+				context.settingsManager.getCompactionSettings(model),
+				context.messageTypes,
+			);
+		}
+	}
 	return {
 		messages,
 		thinking_level: thinkingLevel,
@@ -1028,8 +1156,21 @@ export function contextUsageOf(session: AgentSession): WebuiSessionStats["contex
 	const model = session.model;
 	if (!usage || !model || !usage.contextWindow || !session.sessionManager) return undefined;
 
-	const messages = session.sessionManager.buildSessionProjection().messages;
-	const compaction = session.settingsManager.getCompactionSettings(model);
+	return contextBreakdownOf(
+		usage,
+		session.sessionManager.buildSessionProjection().messages,
+		session.settingsManager.getCompactionSettings(model),
+		session.messageTypes,
+	);
+}
+
+/** Shared context rows for live sessions and read-only historical projections. */
+function contextBreakdownOf(
+	usage: ContextUsage,
+	messages: AgentMessage[],
+	compaction: { enabled: boolean; reserveTokens: number },
+	messageTypes: MessageTypeCodecMap,
+): WebuiSessionStats["context_usage"] {
 	const segments: WebuiContextSegment[] = [];
 	const push = (key: string, label: string, count: number, color: string) => {
 		if (count > 0) segments.push({ key, label, tokens: count, color });
@@ -1048,7 +1189,7 @@ export function contextUsageOf(session: AgentSession): WebuiSessionStats["contex
 	let tools = 0;
 	let conversation = 0;
 	for (const message of messages) {
-		const count = estimateTokens(message, session.messageTypes);
+		const count = estimateTokens(message, messageTypes);
 		if (
 			message.role === "toolResult" ||
 			(message.role === "assistant" && message.content.some((block) => block.type === "toolCall"))
@@ -1579,6 +1720,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			for (const send of subscribers) send(event);
 		};
 		const stats = { toolCalls: 0, rounds: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
+		// A subagent job outlives the tool call that spawned it, and its report is a
+		// custom message that starts its own run. Both need a place in the browser:
+		// the widget channel is the only producer of that state, so subscribe to it
+		// here and forward snapshots as `subagent` events on this session's stream.
+		let currentSubagents = new Map<string, WebuiSubagentJob>();
+		let subagentSnapshotSent = false;
+		const sendSubagents = () => {
+			emit({ type: "subagents", jobs: [...currentSubagents.values()] });
+		};
 		// The final assistant message decides the turn outcome; keep its stop
 		// reason and provider error so `done` carries them.
 		let lastStopReason: string | undefined;
@@ -1626,6 +1776,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							lastErrorMessage = undefined;
 							lastErrorCode = undefined;
 						}
+						const custom = subagentMessageOf(message);
+						if (custom) emit({ type: "subagent_report", message: custom });
 					}
 					break;
 				}
@@ -1691,6 +1843,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				case "agent_settled": {
 					if (state.ended) return;
 					state.ended = true;
+					sendSubagents();
 					if (event.aborted) {
 						emit({ type: "stopped" });
 					} else {
@@ -1726,6 +1879,20 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const releaseAskOwner = ownUserInputSession(session.sessionId);
 
 		const eventUnsubscribe = session.subscribe(onEvent);
+		// A webui module has a UI context (for permission prompts), so the subagent
+		// widget channel is live. Only report jobs that belong to this session; the
+		// module registry is shared per runtime, which owns one session at a time.
+		const unsubscribeSubagents = session.moduleRegistry
+			.getUIContext()
+			.channel(SUBAGENT_VIEW_CHANNEL)
+			.subscribe((content) => {
+				if (!content) {
+					currentSubagents = new Map();
+				} else {
+					currentSubagents = new Map(content.jobs.map((job) => [job.id, subagentJobOf(job)]));
+				}
+				if (subagentSnapshotSent) sendSubagents();
+			});
 		// Surface extra-module permission prompts as SSE permission_request events;
 		// POST /chat/permission answers them (see handleApi).
 		const unsubscribeBroker = extraBridge.available
@@ -1767,6 +1934,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const detachAll = () => {
 			eventUnsubscribe();
+			unsubscribeSubagents();
 			unsubscribeBroker?.();
 			unsubscribeAsks?.();
 			releaseAskOwner();
@@ -1835,6 +2003,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					model: model.id,
 				});
 				send({ type: "session_assigned", session_id: session.sessionId });
+				// A tab that joins mid-turn has never seen the snapshot events; send the
+				// current jobs once so an in-flight delegation is visible after reload.
+				sendSubagents();
+				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				void cleared.then(() => {
 					unsubscribe();
@@ -1875,6 +2047,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const model = session.model ?? ({ provider: "", id: "" } as Model<any>);
 				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
 				send({ type: "session_assigned", session_id: session.sessionId });
+				sendSubagents();
+				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				const finishFollow = () => {
 					unsubscribe();
@@ -2201,24 +2375,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return modelId ? `${provider}/${modelId}` : provider;
 		}
 
-		/**
-		 * Providers whose only documented setup is a browser login (the subscription
-		 * providers: OpenAI/Codex, Anthropic Pro/Max, xAI, Kimi). The settings page
-		 * lists them next to the API-key accounts, because a fresh install has no
-		 * other way to reach them from the browser.
-		 */
-		async function oauthProviderInfos() {
-			const stored = new Set((await services.modelRuntime.listCredentials()).map((entry) => entry.providerId));
-			return services.modelRuntime
-				.getProviders()
-				.filter((provider) => provider.auth.oauth)
-				.map((provider) => ({
-					id: provider.id,
-					name: provider.name ?? provider.id,
-					login_label: provider.auth.oauth?.loginLabel ?? undefined,
-					logged_in: stored.has(provider.id),
-				}));
-		}
+		// Browser-login cards for the settings page; listOAuthProviderInfos owns
+		// the OpenAI group rule and the credential-state lookup.
+		const oauthProviderInfos = () => listOAuthProviderInfos(services.modelRuntime);
 
 		/** The /config payload: model defaults plus the provider-account catalog. */
 		async function configPayload(): Promise<Record<string, unknown>> {
@@ -2364,16 +2523,28 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					return;
 				}
 				const content = await readFile(info.path, "utf8");
-				const detail = readSessionMessages(content);
+				const liveSession =
+					runtime.session.sessionId === info.id
+						? runtime.session
+						: (await sessionRuntimes.get(info.path))?.session;
+				const detail = readSessionMessages(
+					content,
+					liveSession
+						? undefined
+						: {
+								getModel: (provider, modelId) => services.modelRuntime.getModel(provider, modelId),
+								settingsManager: SettingsManager.create(info.cwd, services.agentDir),
+								messageTypes: session.messageTypes,
+							},
+				);
 				const { messages, thinking_level, plan } = detail;
-				const active = runtime.session.sessionId === info.id;
 				// The transcript records the thinking level per session; resuming this
 				// session (the open one included) restores it, so the picker reports
 				// the level the next turn will actually use.
-				const level = active ? runtime.session.thinkingLevel : thinking_level;
+				const level = liveSession?.thinkingLevel ?? thinking_level;
 				// The open session knows what it actually billed, the summarized branches
 				// included; a transcript that cannot answer reports why instead.
-				const stats = active ? sessionStatsOf(runtime.session.getSessionStats(), runtime.session) : detail.stats;
+				const stats = liveSession ? sessionStatsOf(liveSession.getSessionStats(), liveSession) : detail.stats;
 				json(res, 200, {
 					id: info.id,
 					name: info.name ?? "",

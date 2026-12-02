@@ -7,6 +7,7 @@ import { mergeWorktree, type Worktree } from "./worktree.ts";
 import { SUBAGENT_CHANNEL, SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../shared-channels.ts";
 import { buildCliArgs, collectCliOutput, parsePreferredCli, spawnCli, type PreferredCli } from "./cli-adapter.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
+import { observeSubagentProgress, type SubagentProgress } from "./progress.ts";
 
 /**
  * pi-subagent-mini — one tool, five actions.
@@ -102,6 +103,9 @@ export interface AttemptOutcome {
 export interface Job {
 	id: string;
 	task: string;
+	description?: string;
+	/** Ephemeral UI observations, not part of the report or archive contract. */
+	progress?: SubagentProgress;
 	tools: string;
 	model?: string;
 	modules: string[];
@@ -308,7 +312,7 @@ function childModuleNames(registered: readonly string[], agentDir: string): stri
 
 /** The first line of a brief, which is the only honest one-line "what was asked". */
 function scopeOf(task: string): string {
-	const lines = task.split("\n").map((line) => line.trim());
+	const lines = task.split("\n").map((line) => line.trim().replace(/^(?:task\s*:\s*)+/i, ""));
 	const goal = lines.find((line) => /^goal\s*:/i.test(line)) ?? lines.find((line) => line.length > 0) ?? task;
 	const text = goal.replace(/^goal\s*:\s*/i, "").replace(/\s+/g, " ").trim();
 	return text.length > 160 ? `${text.slice(0, 160)}…` : text || "(unnamed)";
@@ -363,7 +367,7 @@ function archive(job: Job, scope: string): RestoredJob {
 		timeoutSec: job.timeoutSec,
 		onFailure: job.onFailure,
 		cwd: job.cwd,
-		scope,
+		scope: job.description || scope,
 		report: job.finalOutput || job.errorMessage || "",
 		sessionId: job.sessionId,
 		cli: job.cli,
@@ -425,6 +429,7 @@ function resetForRun(job: Job): void {
 	job.errorMessage = undefined;
 	job.finalOutput = "";
 	job.durationMs = undefined;
+	job.progress = undefined;
 	job.done = new Promise<void>((resolve) => {
 		job.resolveDone = resolve;
 	});
@@ -439,21 +444,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	let uiRef: ModuleUIContext | undefined;
 	let widgetTimer: NodeJS.Timeout | undefined;
 
-	const widgetLines = (): string[] | undefined => {
-		const active = [...jobs.values()].filter((j) => isPending(j.status));
-		if (active.length === 0) return undefined;
-		const running = active.filter((j) => j.status === "running").length;
-		const lines = [
-			`● ${running} subagent${running === 1 ? "" : "s"} running${active.length > running ? `, ${active.length - running} waiting` : ""}`,
-		];
-		for (const j of active) {
-			const label = j.status === "running" ? `${Math.round((Date.now() - j.startedAt) / 1000)}s` : j.status;
-			const task = j.task.length > 60 ? `${j.task.slice(0, 60)}…` : j.task.replace(/\s+/g, " ");
-			lines.push(`  └ ${j.id} · ${label} · ${task}`);
-		}
-		return lines;
-	};
-
 	/** One line of context for a job that has not reported yet. */
 	const viewDetail = (job: Job): string =>
 		`cwd ${jobCwdLabel(job)} · tools ${job.tools} · attempt ${job.attempts}`;
@@ -463,9 +453,14 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			id: job.id,
 			status: job.status,
 			elapsed: `${Math.round((job.durationMs ?? Date.now() - job.startedAt) / 1000)}s`,
-			scope: scopeOf(job.task),
+			scope: job.description || scopeOf(job.task),
 			detail: viewDetail(job),
 			report: job.finalOutput || job.errorMessage || "",
+			prompt: job.task.replace(/^(?:Task:\s*)+/i, ""),
+			model: job.model,
+			toolUses: job.progress?.toolUses,
+			tokens: job.progress?.tokens ?? (job.usage ? job.usage.input + job.usage.output : undefined),
+			recentActivities: job.progress?.recentActivities,
 		}));
 
 	/** Publish the data a read-only viewer needs. No widget key is touched here. */
@@ -482,10 +477,10 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		refreshView();
 		if (!uiRef) return;
 		try {
-			const rows = widgetLines();
+			const active = viewSnapshot().filter((job) => job.status === "running" || job.status === "queued");
 			uiRef
 				.channel(SUBAGENT_CHANNEL)
-				.update(rows ? { label: "subagent jobs", kind: "rows", rows } : undefined, { placement: "belowEditor" });
+				.update(active.length > 0 ? { label: "subagent jobs", kind: "jobs", jobs: active } : undefined, { placement: "belowEditor" });
 		} catch {
 			// widget is cosmetic; never break the tool flow
 		}
@@ -739,6 +734,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			launchCli(job, cli, prompt, baseCwd, ctx, () => ({ finish, terminate }));
 			return;
 		}
+		const progress = job.progress ??= { toolUses: 0, recentActivities: [] };
 		const child = ctx.resolveHostEntry();
 		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
 		if (job.mcpOnlyPrompt) args.push("--mcp-only-prompt", "--no-context-files");
@@ -844,7 +840,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				buffer = buffer.slice(nl + 1);
 				if (!line) continue;
 				try {
-					const event = JSON.parse(line) as {
+					const parsed: unknown = JSON.parse(line);
+					observeSubagentProgress(progress, parsed);
+					const event = parsed as {
 						type: string;
 						message?: {
 							role: string;
@@ -1007,6 +1005,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	const spawnJob = (
 		params: {
 			task: string;
+			description?: string;
 			tools?: string;
 			model?: string;
 			modules: string[];
@@ -1036,6 +1035,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		const job: Job = {
 			id,
 			task: `Task: ${params.task}`,
+			description: params.description,
 			tools,
 			model: params.model,
 			modules: params.modules,
@@ -1104,6 +1104,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			jobs.set(data.id, {
 				id: data.id,
 				task: data.task,
+				description: data.scope,
 				tools: data.tools ?? DEFAULT_TOOLS,
 				model: data.model,
 				modules: [],
@@ -1424,6 +1425,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				const spawned = spawnJob(
 					{
 						task: `Task: ${params.task}`,
+						description: params.description,
 						tools,
 						model: inheritedModel(),
 						cli: parsePreferredCli(params.cli),
@@ -1522,6 +1524,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					? `Context from the previous round (verbatim report):\n${job.lastReport.slice(-MAX_ARCHIVE_CHARS)}\n\n`
 					: "";
 				job.task = `Task: ${params.task}`;
+				job.description = params.description;
 				job.tools = tools;
 				job.model = params.model || job.model;
 				if (params.cli !== undefined) job.cli = parsePreferredCli(params.cli);

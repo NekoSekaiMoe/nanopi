@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 describe("Codex hosted image generation", () => {
-	it("posts a hosted image_generation tool request with account auth", async () => {
+	it("posts a hosted image_generation tool request with account auth and a chat model", async () => {
 		let url = "";
 		let init: RequestInit | undefined;
 		vi.stubGlobal(
@@ -74,10 +74,51 @@ describe("Codex hosted image generation", () => {
 		expect(headers.get("chatgpt-account-id")).toBe("acct-1");
 		expect(headers.get("OpenAI-Beta")).toBe("responses=experimental");
 		const body = JSON.parse(String(init?.body));
+		expect(body.model).toBe("gpt-6.1-sol");
+		expect(body.model).not.toBe("gpt-image-1");
 		expect(body.tools).toEqual([{ type: "image_generation" }]);
 		expect(body.tool_choice).toEqual({ type: "image_generation" });
 		expect(body.stream).toBe(false);
 		expect(body.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "a red fox" }] }]);
+	});
+
+	it("uses the caller's chat model as the hosted tool carrier", async () => {
+		let init: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_input: string | URL, options?: RequestInit) => {
+				init = options;
+				return done();
+			}),
+		);
+
+		const output = await generateImages(model, context, {
+			apiKey: token(),
+			carrierModel: { provider: "openai-codex", id: "gpt-6.1-sol" },
+		});
+
+		expect(output.stopReason).toBe("stop");
+		const body = JSON.parse(String(init?.body));
+		expect(body.model).toBe("gpt-6.1-sol");
+	});
+
+	it("ignores a carrier from a different provider", async () => {
+		let init: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_input: string | URL, options?: RequestInit) => {
+				init = options;
+				return done();
+			}),
+		);
+
+		await generateImages(model, context, {
+			apiKey: token(),
+			carrierModel: { provider: "openrouter", id: "some/image-model" },
+		});
+
+		const body = JSON.parse(String(init?.body));
+		expect(body.model).toBe("gpt-6.1-sol");
 	});
 
 	it("decodes the base64 image and parsed usage", async () => {

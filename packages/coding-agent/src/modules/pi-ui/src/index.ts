@@ -10,9 +10,9 @@
  *   - flat Codex-style tool-call rows (`● Ran <cmd>` / `└ <output>`) for the
  *     built-in tools, and automatically for every other tool via
  *     registerToolRowRenderer.
- *   - subagent-widget.ts -> the "• Exploring" group: read/ls/grep/find and
- *     subagent calls drop their own rows (see tools.ts) and render as one
- *     block over their actions
+ *   - subagent-widget.ts -> Claude-style background-agent progress trees,
+ *     separate from the parent's read/list/search history
+ *   - subagent-viewer.ts -> a read-only background-task list and detail dialog
  *   - thinking.ts -> Codex-style thinking rows styled like tool rows
  *     (`• Thinking Ns` live tail, `• Thought for Ns` + model-written summary,
  *     ctrl+t to expand) and removal of the now-superseded "Hide thinking"
@@ -65,7 +65,7 @@ import type {
 import { installFooter } from "./footer.ts";
 import { installSectionHeadingStyle } from "./section-heading.ts";
 import { installExternalToolRenderers, installShellRenderer, installToolRenderers } from "./tools.ts";
-import { type SubagentViewEntry, SUBAGENT_VIEW_CHANNEL } from "../../shared-channels.ts";
+import { SUBAGENT_VIEW_CHANNEL } from "../../shared-channels.ts";
 import {
   EXPLORING_MESSAGE_TYPE,
   exploringHistoryRenderer,
@@ -75,7 +75,6 @@ import {
 import {
   type SubagentViewerBridge,
   createSubagentViewerBridge,
-  SubagentReportComponent,
   viewEntries,
 } from "./subagent-viewer.ts";
 import { installThinkingDisplay } from "./thinking.ts";
@@ -89,7 +88,7 @@ export default function (pi: ModuleEventsSurface &
   ModuleSettingsSurface) {
   let openViewer: (() => void) | undefined;
   pi.registerCommand("subagents", {
-    description: "Open the read-only subagent command center",
+    description: "View background agents and their reports (read-only)",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui" || !ctx.hasUI) {
         ctx.ui.notify("/subagents requires interactive mode", "error");
@@ -160,9 +159,10 @@ export default function (pi: ModuleEventsSurface &
 
     viewerBridge?.dispose();
     const ui = ctx.ui;
+    let repaintViewer = (): void => {};
     viewerBridge = createSubagentViewerBridge({
       theme: ui.theme,
-      invalidate: () => undefined,
+      invalidate: () => repaintViewer(),
       onClose: () => undefined,
       getEditorText: () => ui.getEditorText(),
       subscribe: (listener) => {
@@ -175,21 +175,21 @@ export default function (pi: ModuleEventsSurface &
         return stop;
       },
       open: (factory) => {
-        void ui.custom((tui, _theme, _kb, done) => factory(done, tui.terminal.rows), {
-          overlay: true,
-          overlayOptions: {
-            anchor: "bottom-center",
-            width: "100%",
-            maxHeight: "100%",
-            margin: { left: 0, right: 0, bottom: 0 },
-          },
-        });
-      },
-      showReport: (job: SubagentViewEntry) => {
         void ui.custom((tui, _theme, _kb, done) => {
-          const component = new SubagentReportComponent(job, ui.theme, () => done(undefined));
-          component.setHeight(tui.terminal.rows);
-          return component;
+          const component = factory(() => {
+            repaintViewer = () => {};
+            done(undefined);
+          }, tui.terminal.rows);
+          repaintViewer = () => tui.requestRender();
+          return {
+            invalidate: () => component.invalidate(),
+            handleInput: (data) => component.handleInput(data),
+            handleMouse: (event) => component.handleMouse(event),
+            render: (width) => {
+              component.setHeight(tui.terminal.rows);
+              return component.render(width);
+            },
+          };
         }, {
           overlay: true,
           overlayOptions: {
@@ -203,7 +203,7 @@ export default function (pi: ModuleEventsSurface &
     });
     const bridge = viewerBridge;
     openViewer = () => bridge.open();
-    const stopInput = ui.onTerminalInput((data) => bridge.onInput(data) ?? undefined);
+    const stopInput = ui.onTerminalInput((data, context) => bridge.onInput(data, context) ?? undefined);
     const previousDispose = bridge.dispose.bind(bridge);
     bridge.dispose = () => {
       stopInput();

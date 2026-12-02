@@ -279,6 +279,8 @@ const EN: Record<string, string> = {
 	"个模型": "models",
 	"上下文压缩过，会话累计无法从记录重建":
 		"The context was compacted, so the session total cannot be rebuilt from the transcript",
+	"子代理": "Agents",
+	"个任务已完成": "jobs finished",
 };
 
 export function t(zh: string): string {

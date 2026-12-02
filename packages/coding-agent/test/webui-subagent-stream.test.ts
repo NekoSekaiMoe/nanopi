@@ -1,0 +1,133 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, registerFauxProvider } from "@nanopi/pi-ai/compat";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
+import { enabledModules } from "../src/modules/index.ts";
+
+// Issue #978: the subagent widget channel had no browser consumer. Drive the
+// real webui turn and assert a `subagents` snapshot reaches the SSE stream.
+
+let runtime: AgentSessionRuntime | undefined;
+let root = "";
+let agentDir = "";
+let cwd = "";
+let base = "";
+let token = "";
+let previousAgentDir: string | undefined;
+let previousOffline: string | undefined;
+let faux: ReturnType<typeof registerFauxProvider> | undefined;
+
+async function startWebui(): Promise<void> {
+	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
+	const services = await createAgentSessionServices({
+		cwd,
+		agentDir,
+		resourceLoaderOptions: { modules: enabledModules(), noSkills: true, noPromptTemplates: true },
+	});
+	const model = services.modelRuntime.getModel("faux", "alpha");
+	if (!model) throw new Error("faux/alpha is missing from the test catalog");
+	const created = await createAgentSessionFromServices({ services, sessionManager, model, thinkingLevel: "off" });
+	runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
+		cwd,
+		agentDir,
+		sessionManager,
+	});
+	const { port, printedToken } = await new Promise<{ port: number; printedToken: string }>((resolve, reject) => {
+		const original = console.log;
+		const timer = setTimeout(() => {
+			console.log = original;
+			reject(new Error("the webui server never reported its url"));
+		}, 20_000);
+		console.log = (...args: unknown[]) => {
+			const text = args.map(String).join(" ");
+			if (!text.startsWith("nanopi webui listening on ")) {
+				original(...args);
+				return;
+			}
+			clearTimeout(timer);
+			console.log = original;
+			const listening = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(text);
+			const open = /Open: (http:\/\/[^\s]+)/.exec(text);
+			if (!listening || !open) {
+				reject(new Error(`unexpected webui banner: ${text}`));
+				return;
+			}
+			resolve({
+				port: Number(listening[1]),
+				printedToken: new URL(open[1] as string).searchParams.get("token") ?? "",
+			});
+		};
+		void runWebuiMode(runtime as AgentSessionRuntime, { port: 0, host: "127.0.0.1" }).catch(() => {});
+	});
+	token = printedToken;
+	base = `http://127.0.0.1:${port}`;
+}
+
+beforeEach(async () => {
+	previousAgentDir = process.env.NANOPI_CODING_AGENT_DIR;
+	previousOffline = process.env.NANOPI_OFFLINE;
+	root = await mkdtemp(join(tmpdir(), "nanopi-webui-subagent-stream-"));
+	agentDir = join(root, "agent");
+	cwd = join(root, "work");
+	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
+	process.env.NANOPI_OFFLINE = "1";
+	await mkdir(cwd, { recursive: true });
+	await mkdir(agentDir, { recursive: true });
+	faux = registerFauxProvider();
+	await writeFile(
+		join(agentDir, "models.json"),
+		`${JSON.stringify(
+			{
+				providers: {
+					faux: {
+						api: faux.api,
+						baseUrl: faux.getModel().baseUrl,
+						apiKey: "test",
+						models: [{ id: "alpha", reasoning: false }],
+					},
+				},
+			},
+			null,
+			"\t",
+		)}\n`,
+		"utf8",
+	);
+	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "test" } }), "utf8");
+	await startWebui();
+}, 40_000);
+
+afterEach(() => {
+	runtime = undefined;
+	faux?.unregister();
+	faux = undefined;
+	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
+	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
+	if (previousOffline === undefined) delete process.env.NANOPI_OFFLINE;
+	else process.env.NANOPI_OFFLINE = previousOffline;
+});
+
+describe("webui subagent snapshots", () => {
+	it("sends an empty snapshot and job updates over /chat", async () => {
+		if (!faux) throw new Error("no faux provider");
+		faux.setResponses([fauxAssistantMessage("done")]);
+		const response = await fetch(`${base}/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify({ message: "hello" }),
+		});
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		const events = text
+			.split("\n\n")
+			.map((part) => part.split("\n").find((line) => line.startsWith("data:")))
+			.filter((line): line is string => Boolean(line))
+			.map((line) => JSON.parse(line.slice("data:".length).trim()));
+		expect(events.some((event) => event.type === "subagents" && Array.isArray(event.jobs))).toBe(true);
+	}, 40_000);
+});

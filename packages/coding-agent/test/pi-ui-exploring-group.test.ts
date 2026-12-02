@@ -74,20 +74,20 @@ describe("pi-ui exploring group", () => {
 		]);
 	});
 
-	test("read replay rows stay out of the transcript while other exploration rows remain", () => {
-		// Regression for #931: `deliverAs: "nextTurn"` replays finished exploration at
-		// the start of the next prompt, so these rows land between the user's new
-		// message and the agent's answer. The inline `• Read <path>` tool row already
-		// covers a read; only the replay is suppressed.
+	test("finished exploration calls produce no next-turn replay rows", () => {
+		// Regression for #931: `deliverAs: "nextTurn"` replayed finished exploration at
+		// the start of the next prompt, so these rows landed between the user's new
+		// message and the agent's answer — the purple `List /tmp` lines. Inline tool
+		// rows drawn at call time are the only transcript record now.
 		const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
-		const delivered: Array<{ content: string; options: unknown }> = [];
+		const delivered: unknown[] = [];
 		const pi = {
 			on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
 				handlers[event] = handler;
 				return () => {};
 			},
 			sendMessage: (message: unknown, options: unknown) => {
-				delivered.push({ content: (message as { content: string }).content, options });
+				delivered.push({ message, options });
 			},
 		};
 		installExploringBlock(pi as never);
@@ -100,19 +100,17 @@ describe("pi-ui exploring group", () => {
 			isError,
 		});
 
-		handlers.tool_result!(toolResult("read", { path: "src/index.ts" }), ctx);
-		handlers.tool_result!(toolResult("read", { file_path: "SKILL.md" }), ctx);
+		// No exploration tool registers a tool_result replay handler any more.
+		expect(handlers.tool_result).toBeUndefined();
+		for (const [name, input] of [
+			["read", { path: "src/index.ts" }],
+			["read", { file_path: "SKILL.md" }],
+			["ls", { path: "/tmp" }],
+			["grep", { pattern: "spawn", path: "src" }],
+		] as const) {
+			handlers.tool_result?.(toolResult(name, input), ctx);
+		}
 		expect(delivered).toEqual([]);
-
-		handlers.tool_result!(toolResult("ls", { path: "packages" }), ctx);
-		expect(delivered).toHaveLength(1);
-		expect(stripAnsi(delivered[0]!.content)).toBe("    List packages");
-		expect(delivered[0]!.options).toEqual({ deliverAs: "nextTurn" });
-
-		// A failed read still gets a plain error row from the tool renderer, so no
-		// exploration row is needed here either.
-		handlers.tool_result!(toolResult("read", { path: "src/index.ts" }, true), ctx);
-		expect(delivered).toHaveLength(1);
 	});
 
 	test("history rows render as flat rows, not the labeled [pi-ui-exploring] panel", () => {

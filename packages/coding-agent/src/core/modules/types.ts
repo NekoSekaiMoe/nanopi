@@ -140,8 +140,17 @@ export interface ModuleWidgetDraw {
 	options: ModuleWidgetOptions | undefined;
 }
 
-/** Raw terminal input listener for extensions. */
-export type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
+/**
+ * Raw terminal input listener for extensions.
+ *
+ * `isEditorFocused` is false while a dialog or overlay owns the keyboard. A
+ * raw listener that claims a navigation key must check it before acting: the
+ * editor can be empty behind a dialog whose selection needs the same key.
+ */
+export type TerminalInputHandler = (
+	data: string,
+	context: { isEditorFocused(): boolean },
+) => { consume?: boolean; data?: string } | undefined;
 
 /** Working indicator configuration for the interactive streaming loader. */
 export interface WorkingIndicatorOptions {
@@ -172,7 +181,11 @@ export interface ModuleUIContext {
 	/** Show a notification to the user. */
 	notify(message: string, type?: "info" | "warning" | "error"): void;
 
-	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
+	/**
+	 * Listen to raw terminal input (interactive mode only). Returns an unsubscribe function.
+	 * The handler receives a context with `isEditorFocused()` so navigation shortcuts
+	 * do not fire while a dialog or overlay owns the keyboard.
+	 */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
 
 	/** Set status text in the footer/status bar. Pass undefined to clear. */
@@ -393,6 +406,8 @@ export interface ModuleWidgetChannelContext<T extends ModuleWidgetChannelContent
 	update(content: T | undefined, options?: ModuleWidgetChannelUpdateOptions): void;
 	/** Register a transform for this ui context. Returns an unsubscribe function. */
 	transform(transform: ModuleWidgetChannelTransform<T>): () => void;
+	/** Watch the latest content without drawing it. Replays the current value on subscribe. */
+	subscribe(listener: (content: T | undefined) => void): () => void;
 }
 
 // ============================================================================

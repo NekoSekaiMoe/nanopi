@@ -4,18 +4,24 @@
 
 ### Added
 
+- The webui shows live subagent jobs and their final reports: progress snapshots ride the turn stream, delivered reports are kept as transcript rows, and a reloaded session still shows them (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
 - Added `modules.disabled` in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
 - Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 - Added `debian/` packaging and `scripts/build-deb.mjs`: release builds (`build-binaries.yml`) and nightly builds (`nightly.yml`) now package `nanopi_<version>_all.deb` (`Architecture: all`, depending on `nodejs (>= 24)`) and publish it alongside `SHA256SUMS` to GitHub Releases and AtomGit
 
+### Changed
+
+- Subagent previews use a Claude-style background-task list and read-only detail view. Running jobs have independent progress trees with recent tool activity and available usage counters; open details refresh as jobs progress, and Esc returns to the task list
+
 ### Fixed
 
+- `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
 - Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))
 - Alt+Enter follow-up now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
 - The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 - Fixed the webui refusing the first turn of a new session with `session ... not found`. The agent now recognizes the active in-memory session before looking for its transcript on disk (issue [#936](https://cnb.cool/shinytale/agent/nanopi/-/issues/936))
-- Finished `read` calls no longer replay a `Read …` history row at the start of the next prompt. The call already has an inline tool row; the replay only put a block of reads between the user message and the agent answer (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
+- Finished exploration calls (`read`, `ls`, `grep`, `find`) no longer replay history rows at the start of the next prompt. Each call already has an inline tool row; the replay put a block of purple `Read …` / `List …` lines between the user message and the agent answer (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
 - Fixed the webui model list showing only `github-copilot/auto` instead of the signed-in subscription catalog. Generated chat models carry `type: "chat"`, which the webui list merge mistakenly treated as a non-chat model and dropped (issue [#929](https://cnb.cool/shinytale/agent/nanopi/-/issues/929))
 - The subagent viewer now shows Codex-style task rows and a detail pane, wraps long report lines, and opens the selected job as a scrollable transcript; `Down` opens it from an empty editor as before (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Fixed Sign in with ChatGPT from the webui failing with a missing device ID. The browser login now reads the installation UUID from the global settings, as the CLI and TUI already do (issue [#925](https://cnb.cool/shinytale/agent/nanopi/-/issues/925))

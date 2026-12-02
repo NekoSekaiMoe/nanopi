@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Subscription OAuth logins (Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, Sign in with ChatGPT) now complete through the local OAuth callback only: the manual "paste the redirect URL here" step is removed. After authorization succeeds in the browser, nanopi exchanges the code, saves the credential, and reports the login as complete without asking for further input. Anthropic copy-code login is unchanged (issue [#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
+
 ## [20261128]
 
 ### Added
