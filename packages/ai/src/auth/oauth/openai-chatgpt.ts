@@ -29,7 +29,6 @@ const RESOURCE = "https://api.openai.com/v1";
 const CALLBACK_HOST = getProviderEnvValue("NANOPI_OAUTH_CALLBACK_HOST") || "127.0.0.1";
 const CALLBACK_PORT = 1455;
 const CALLBACK_PATH = "/auth/callback";
-const REDIRECT_URI = `http://127.0.0.1:${CALLBACK_PORT}${CALLBACK_PATH}`;
 const DIRECT_TOKEN_SCOPE = "chatgpt.tokens.use.direct";
 const SCOPE = `openid profile email offline_access resource.invoke ${DIRECT_TOKEN_SCOPE}`;
 // ChatGPT appends this allowlisted suffix to the `state` it echoes on some sign-ins (for example
@@ -48,6 +47,7 @@ type AuthorizationResult = {
 
 type CallbackServer = {
 	server: Server;
+	redirectUri: string;
 	result: Promise<AuthorizationResult>;
 };
 
@@ -94,32 +94,17 @@ function authorizationResultFromCallback(
 	return { code, clientId: expectedClientId };
 }
 
-function authorizationResultFromManualInput(
-	input: string,
-	expectedState: string,
-	expectedClientId: string | undefined,
-): AuthorizationResult {
-	let url: URL;
-	try {
-		url = new URL(input.trim());
-	} catch {
-		throw new Error("Paste the full callback URL from the browser");
-	}
-	const expected = new URL(REDIRECT_URI);
-	if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
-		throw new Error(`The pasted callback URL must start with ${REDIRECT_URI}`);
-	}
-	const error = url.searchParams.get("error");
-	if (error) throw new Error(`ChatGPT authorization failed: ${error}`);
-	return authorizationResultFromCallback(url, expectedState, expectedClientId);
-}
-
 function sendHtml(response: ServerResponse, status: number, body: string): void {
 	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
 	response.end(body);
 }
 
-function startCallbackServer(expectedState: string, expectedClientId: string | undefined): Promise<CallbackServer> {
+async function startCallbackServer(
+	port: number,
+	expectedState: string,
+	expectedClientId: string | undefined,
+	signal: AbortSignal,
+): Promise<CallbackServer> {
 	return new Promise((resolve, reject) => {
 		let resolveResult!: (result: AuthorizationResult) => void;
 		let rejectResult!: (error: Error) => void;
@@ -127,10 +112,11 @@ function startCallbackServer(expectedState: string, expectedClientId: string | u
 			resolveResult = resolveAuthorization;
 			rejectResult = rejectAuthorization;
 		});
+		result.catch(() => undefined);
 
 		const server = createServer((request, response) => {
 			try {
-				const url = new URL(request.url || "", REDIRECT_URI);
+				const url = new URL(request.url || "", `http://${CALLBACK_HOST}:${CALLBACK_PORT}${CALLBACK_PATH}`);
 				if (url.pathname !== CALLBACK_PATH) {
 					sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
 					return;
@@ -160,10 +146,31 @@ function startCallbackServer(expectedState: string, expectedClientId: string | u
 		});
 
 		server.once("error", reject);
-		server.listen(CALLBACK_PORT, CALLBACK_HOST, () => {
+		const onAbort = () => {
+			rejectResult(new Error("Login cancelled"));
+			server.close();
+			server.closeAllConnections();
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		result.then(
+			() => signal.removeEventListener("abort", onAbort),
+			() => signal.removeEventListener("abort", onAbort),
+		);
+
+		server.listen(port, CALLBACK_HOST, () => {
 			server.removeListener("error", reject);
 			server.on("error", rejectResult);
-			resolve({ server, result });
+			const address = server.address();
+			if (!address || typeof address === "string") {
+				server.close();
+				reject(new Error("ChatGPT OAuth callback server did not bind to TCP"));
+				return;
+			}
+			resolve({
+				server,
+				result,
+				redirectUri: `http://127.0.0.1:${address.port}${CALLBACK_PATH}`,
+			});
 		});
 	});
 }
@@ -252,6 +259,7 @@ async function exchangeAuthorizationCode(
 	code: string,
 	verifier: string,
 	clientId: string,
+	redirectUri: string,
 	signal: AbortSignal,
 ): Promise<OAuthCredential> {
 	const token = await requestToken(
@@ -260,7 +268,7 @@ async function exchangeAuthorizationCode(
 			client_id: clientId,
 			code,
 			code_verifier: verifier,
-			redirect_uri: REDIRECT_URI,
+			redirect_uri: redirectUri,
 			resource: RESOURCE,
 		}),
 		signal,
@@ -307,29 +315,27 @@ function storedIssuedClientId(credential: OAuthCredential | undefined): string |
 	return trimmed.length === 0 || trimmed === DYNAMIC_CLIENT_ID ? undefined : trimmed;
 }
 
-/** One browser round-trip: fresh PKCE/state/nonce, callback server, manual-paste fallback. */
+/** One browser round-trip: fresh PKCE/state/nonce and a loopback callback server. */
 async function runAuthorizationAttempt(
 	interaction: ProviderAuthInteraction,
 	inputs: { hostId: string; clientId: string | undefined; agentName: string | undefined },
-): Promise<{ code: string; clientId: string; verifier: string }> {
+): Promise<{ code: string; clientId: string; verifier: string; redirectUri: string }> {
 	const isDynamicRegistration = inputs.clientId === undefined;
 	const { verifier, challenge } = await generatePKCE();
 	const state = randomValue();
 	const nonce = randomValue();
 	// Without this server, the browser's callback would reach whatever else holds the port (another
 	// pending login or the Codex CLI), which rejects it as a state mismatch. Fail with a clear error instead.
-	const callback = await startCallbackServer(state, inputs.clientId).catch((error: unknown) => {
-		if (!(error instanceof Error && "code" in error && error.code === "EADDRINUSE")) throw error;
-		throw new Error(
-			`Port ${CALLBACK_PORT} is in use, probably by an unfinished login in another nanopi session or by the Codex CLI. Cancel that login and try again.`,
-		);
-	});
+	const callback = await startCallbackServer(CALLBACK_PORT, state, inputs.clientId, interaction.signal).catch(() =>
+		startCallbackServer(0, state, inputs.clientId, interaction.signal),
+	);
+	const redirectUri = callback.redirectUri;
 
 	const parameters: Record<string, string> = {
 		client_id: inputs.clientId ?? DYNAMIC_CLIENT_ID,
 		ext_agent_host_id: inputs.hostId,
 		response_type: "code",
-		redirect_uri: REDIRECT_URI,
+		redirect_uri: redirectUri,
 		resource: RESOURCE,
 		scope: SCOPE,
 		state,
@@ -344,25 +350,13 @@ async function runAuthorizationAttempt(
 	interaction.notify({
 		type: "auth_url",
 		url: authorizationUrl.toString(),
-		instructions:
-			"Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
+		instructions: "Complete sign-in in your browser. nanopi will save the credentials and finish automatically.",
 	});
 
-	const manualAbort = new AbortController();
-	const manualCode = interaction
-		.prompt({
-			type: "manual_code",
-			message: "Complete login in your browser, or paste the final redirect URL here:",
-			placeholder: REDIRECT_URI,
-			signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
-		})
-		.then((input) => authorizationResultFromManualInput(input, state, inputs.clientId));
-
 	try {
-		const result = await Promise.race([callback.result, manualCode]);
-		return { code: result.code, clientId: result.clientId, verifier };
+		const result = await callback.result;
+		return { code: result.code, clientId: result.clientId, verifier, redirectUri };
 	} finally {
-		manualAbort.abort();
 		callback.server.close();
 		// close() only stops accepting new connections. Browsers open spare connections ahead of
 		// time, and one that has not sent a request yet stays open and attached to this server.
@@ -401,6 +395,7 @@ async function loginOpenAIChatGPT(
 					result.code,
 					result.verifier,
 					result.clientId,
+					result.redirectUri,
 					interaction.signal,
 				);
 				return await withChatGPTModelIds(credential, interaction.signal);

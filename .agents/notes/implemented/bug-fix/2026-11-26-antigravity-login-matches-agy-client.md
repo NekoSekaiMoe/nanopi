@@ -52,4 +52,4 @@ Cloud Code 调用的头，以及 state 不匹配时不发 token 请求。
 - `client_secret` 仍在 token 请求里：官方 ACP 流用 PKCE 公开客户端，但纳 pi 的 token
   端点行为以现有可工作路径为准，不在没有实抓 token 请求的情况下删掉凭据。
 
-> 更新：手动粘贴入口已在 [2026-12-02 纯回调登录](../../implemented/feature/2026-12-02-antigravity-login-callback-only.md) 移除；上面关于「手动粘贴 URL 校验 state」的事实只对那次改动当时成立。
+> 更新：手动粘贴入口已在 [2026-12-02 纯回调登录](../../implemented/feature/2026-12-02-oauth-login-callback-only.md) 移除；上面关于「手动粘贴 URL 校验 state」的事实只对那次改动当时成立。

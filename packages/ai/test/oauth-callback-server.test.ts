@@ -1,7 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "../src/auth/oauth/callback-server.ts";
-import type { AuthPrompt, ProviderAuthInteraction } from "../src/auth/types.ts";
+import { startOAuthCallbackServer } from "../src/auth/oauth/callback-server.ts";
 
 const nativeFetch = globalThis.fetch;
 
@@ -13,20 +12,6 @@ function callbackUrl(redirectUri: string, params: Record<string, string>): strin
 
 async function page(response: Response): Promise<{ status: number; contentType: string | null; body: string }> {
 	return { status: response.status, contentType: response.headers.get("content-type"), body: await response.text() };
-}
-
-function interaction(prompt: (prompt: AuthPrompt) => Promise<string>, signal?: AbortSignal): ProviderAuthInteraction {
-	return { signal: signal ?? new AbortController().signal, notify: () => {}, prompt };
-}
-
-/** A manual prompt that stays open until its signal aborts. */
-function pendingPrompt(onPrompt?: (prompt: AuthPrompt) => void): (prompt: AuthPrompt) => Promise<string> {
-	return (prompt) => {
-		onPrompt?.(prompt);
-		return new Promise((_, reject) => {
-			prompt.signal?.addEventListener("abort", () => reject(new Error("prompt aborted")), { once: true });
-		});
-	};
 }
 
 describe("OAuth callback server", { concurrent: false }, () => {
@@ -167,92 +152,6 @@ describe("OAuth callback server", { concurrent: false }, () => {
 			await expect(start<string>({ port: address.port })).rejects.toMatchObject({ code: "EADDRINUSE" });
 		} finally {
 			blocker.close();
-		}
-	});
-});
-
-describe("waitForCallbackOrManualInput", { concurrent: false }, () => {
-	it("returns the browser callback and aborts the manual prompt", async () => {
-		let manualSignal: AbortSignal | undefined;
-		const server = await startOAuthCallbackServer({
-			providerName: "Example",
-			host: "127.0.0.1",
-			port: 0,
-			path: "/callback",
-			complete: async (code) => code,
-		});
-		try {
-			const result = waitForCallbackOrManualInput(
-				interaction(
-					pendingPrompt((prompt) => {
-						manualSignal = prompt.signal;
-					}),
-				),
-				server,
-				{ message: "paste", placeholder: server.redirectUri },
-			);
-			await nativeFetch(callbackUrl(server.redirectUri, { code: "from-browser" }));
-			await expect(result).resolves.toEqual({ type: "callback", value: "from-browser" });
-			expect(manualSignal?.aborted).toBe(true);
-		} finally {
-			server.close();
-		}
-	});
-
-	it("returns pasted input and stops waiting for the browser", async () => {
-		const server = await startOAuthCallbackServer({
-			providerName: "Example",
-			host: "127.0.0.1",
-			port: 0,
-			path: "/callback",
-			complete: async (code) => code,
-		});
-		try {
-			const result = await waitForCallbackOrManualInput(
-				interaction(async () => "pasted"),
-				server,
-				{
-					message: "paste",
-					placeholder: server.redirectUri,
-				},
-			);
-			expect(result).toEqual({ type: "manual", input: "pasted" });
-		} finally {
-			server.close();
-		}
-	});
-
-	it("uses only the manual prompt without a callback server", async () => {
-		const result = await waitForCallbackOrManualInput(
-			interaction(async () => "pasted"),
-			undefined,
-			{
-				message: "paste",
-				placeholder: "http://localhost/callback",
-			},
-		);
-		expect(result).toEqual({ type: "manual", input: "pasted" });
-	});
-
-	it("propagates manual prompt failures", async () => {
-		const server = await startOAuthCallbackServer({
-			providerName: "Example",
-			host: "127.0.0.1",
-			port: 0,
-			path: "/callback",
-			complete: async (code) => code,
-		});
-		try {
-			const result = waitForCallbackOrManualInput(
-				interaction(async () => {
-					throw new Error("prompt cancelled");
-				}),
-				server,
-				{ message: "paste", placeholder: server.redirectUri },
-			);
-			await expect(result).rejects.toThrow("prompt cancelled");
-		} finally {
-			server.close();
 		}
 	});
 });
