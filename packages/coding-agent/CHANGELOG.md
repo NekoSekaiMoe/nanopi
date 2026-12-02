@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
 - Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))
 - Alt+Enter follow-up now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
 - The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
