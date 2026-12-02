@@ -252,6 +252,34 @@ describe("webui permission card", () => {
 		expect(turn.events.some((event) => event.type === "tool_result" && event.success === true)).toBe(true);
 	}, 40_000);
 
+	it("streams a card before a subagent can write through a headless child", async () => {
+		if (!faux) throw new Error("no faux provider");
+		// Issue #965: delegation is the only point where the user can approve a
+		// headless child's writes. The card must show the brief and tool list.
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("subagent", {
+						action: "spawn",
+						task: "rewrite the config",
+						tools: "read,write,bash",
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("delegate the config rewrite");
+		const prompt = await waitFor(turn, "permission_request");
+		expect(prompt.tool_name).toBe("subagent");
+		expect(prompt.arguments).toMatchObject({ tools: "read,write,bash" });
+
+		expect(await turn.answer("deny", prompt.call_id)).toBe(true);
+		await turn.done;
+		expect(turn.events.some((event) => event.type === "tool_result" && event.success === false)).toBe(true);
+	}, 40_000);
+
 	it("refuses the call the card rejects", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([
