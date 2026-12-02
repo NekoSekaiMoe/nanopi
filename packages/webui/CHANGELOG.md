@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Context usage refreshes after a reply without reloading the page; historical sessions also report an estimate when their recorded model is available
 - Opening an existing session shows its thinking blocks again, and a tab reopened while a turn is running now follows that turn live instead of looking stopped and refusing to send (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 
 ### Changed

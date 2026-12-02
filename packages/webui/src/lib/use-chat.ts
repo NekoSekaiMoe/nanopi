@@ -357,16 +357,17 @@ export function useChat({
 	const sessionIdRef = useRef<string | null>(null);
 	const generationRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
-	// Set by the SSE `done` handler, read by the `finally` that runs after it: the
+	// Set by the SSE `done`/`stopped` handlers, read by the `finally` that runs after them: the
 	// turn's totals are fetched once, at settle, not in the event handler (which
 	// would race the transcript write the daemon is still doing).
 	const turnSettledRef = useRef(false);
 
 	/** Read the session's usage back from the daemon; a failure just keeps the last one. */
-	const refreshStats = useCallback(async (id: string) => {
+	const refreshStats = useCallback(async (id: string, generation: number) => {
 		if (!projectHash) return;
 		try {
 			const detail = await getSession(projectHash, id);
+			if (generationRef.current !== generation) return;
 			setStats(detail.stats);
 			setStatsUnavailable(detail.stats_unavailable);
 		} catch {
@@ -643,9 +644,16 @@ export function useChat({
 				);
 				break;
 			case "stopped":
+				turnSettledRef.current = true;
 				setStreaming(false);
 				break;
 			case "done":
+				turnSettledRef.current = true;
+				if (event.stats) {
+					const cost = turnCostOf(event.stats);
+					setLastCost(cost);
+					setMessages((current) => attachTurnCost(current, cost));
+				}
 				setStreaming(false);
 				setPermission(null);
 				setUserInput(null);
@@ -772,6 +780,10 @@ export function useChat({
 					setStreaming(false);
 					if (abortRef.current === controller) abortRef.current = null;
 					if (requestIdRef.current === requestId) requestIdRef.current = null;
+					const settledSession = sessionIdRef.current ?? targetSession;
+					if (turnSettledRef.current && settledSession) {
+						await refreshStats(settledSession, generation);
+					}
 				}
 			}
 		},
@@ -780,6 +792,7 @@ export function useChat({
 			onSessionsChanged,
 			onTurnDone,
 			provider,
+			refreshStats,
 			setCurrentSession,
 			streaming,
 			workingDir,
