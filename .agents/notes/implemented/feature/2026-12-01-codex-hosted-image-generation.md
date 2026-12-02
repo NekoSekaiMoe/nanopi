@@ -76,3 +76,8 @@ prompt 与工具声明的文本长度。本次不改 `generate_image` 的 descri
 - `packages/ai/test/images-models.test.ts`：放开「图片模型只属 openrouter」的断言。
 - `pnpm run check` 全绿；`node ./test.mjs` 全绿；`packages/coding-agent/test/sku-prompt-budget.test.ts`
   的 PINNED 值未变，确认 token 预算未增加。
+
+## Follow-up
+
+请求体 `model` 字段后来发现必须填 chat 模型，不能填图片 catalog 的 `gpt-image-1`，否则 ChatGPT 账号
+的 Codex 端点报错。改为由会话 chat 模型作 carrier，见 [Codex 出图必须带 chat 模型](../bug-fix/2026-12-02-codex-image-hosted-tool-model-field.md)（#971）。

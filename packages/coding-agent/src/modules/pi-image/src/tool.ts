@@ -98,11 +98,17 @@ export function registerImageTool(pi: ModuleToolsSurface): void {
 
 		async execute(_toolCallId, params: Static<typeof generateImageParams>, signal, _onUpdate, ctx) {
 			const model = await resolveImageModel(ctx, signal);
+			const sessionModel = ctx.model;
+			const carrierModel =
+				sessionModel && sessionModel.provider === model.provider
+					? { provider: sessionModel.provider, id: sessionModel.id }
+					: undefined;
 			const result = await ctx.modelRegistry.generateImages(
 				model,
 				{ input: [{ type: "text", text: params.prompt }] },
 				{
 					signal,
+					...(carrierModel ? { carrierModel } : {}),
 					...(params.aspectRatio ? { aspectRatio: params.aspectRatio } : {}),
 					...(params.size ? { size: params.size } : {}),
 				},

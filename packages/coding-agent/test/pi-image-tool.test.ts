@@ -71,11 +71,16 @@ function context(options: {
 	result?: AssistantImages;
 	cwd?: string;
 	provider?: string;
+	sessionModel?: { provider: string; id: string };
 }): ModuleToolContext {
 	const generateImages = vi.fn(async () => options.result ?? imageResult());
 	return {
 		cwd: options.cwd ?? process.cwd(),
-		model: options.provider ? ({ provider: options.provider } as ModuleToolContext["model"]) : undefined,
+		model: options.sessionModel
+			? (options.sessionModel as ModuleToolContext["model"])
+			: options.provider
+				? ({ provider: options.provider } as ModuleToolContext["model"])
+				: undefined,
 		modelRegistry: {
 			getAvailableOfType: vi.fn(async (_type: string, provider?: string) =>
 				options.imageModels === undefined
@@ -143,6 +148,32 @@ describe("generate_image tool", () => {
 
 		const registry = ctx.modelRegistry as unknown as { generateImages: ReturnType<typeof vi.fn> };
 		expect(registry.generateImages.mock.calls[0]?.[0]).toBe(IMAGE_MODEL);
+	});
+
+	it("forwards the session chat model as the hosted image carrier", async () => {
+		const tool = registerTool();
+		const ctx = context({
+			imageModels: [IMAGE_MODEL],
+			sessionModel: { provider: "openai-codex", id: "gpt-6.1-sol" },
+		});
+		await tool.execute("call-1", { prompt: "a red fox" }, undefined, undefined, ctx);
+
+		const registry = ctx.modelRegistry as unknown as { generateImages: ReturnType<typeof vi.fn> };
+		expect(registry.generateImages.mock.calls[0]?.[2]).toMatchObject({
+			carrierModel: { provider: "openai-codex", id: "gpt-6.1-sol" },
+		});
+	});
+
+	it("does not forward a carrier from a different provider", async () => {
+		const tool = registerTool();
+		const ctx = context({
+			imageModels: [IMAGE_MODEL],
+			sessionModel: { provider: "openrouter", id: "some/model" },
+		});
+		await tool.execute("call-1", { prompt: "a red fox" }, undefined, undefined, ctx);
+
+		const registry = ctx.modelRegistry as unknown as { generateImages: ReturnType<typeof vi.fn> };
+		expect(registry.generateImages.mock.calls[0]?.[2].carrierModel).toBeUndefined();
 	});
 
 	it("explains a build with no reachable image model", async () => {
