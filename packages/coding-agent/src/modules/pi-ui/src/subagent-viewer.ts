@@ -1,264 +1,194 @@
-/**
- * Read-only viewer for subagent jobs.
- *
- * Codex's Agent command center is the model: two panes in one overlay, a task
- * list on the left and a detail pane on the right, with Enter opening the
- * selected task's full transcript. The live widget under the editor answers
- * "work is happening"; this overlay answers "what happened, exactly" without
- * touching the transcript or the composer.
- *
- * The component is pure: it takes a theme and callbacks, not a module context.
- * The host owns focus and dispatch; tests render the same lines without a
- * terminal. Every snapshot is read at open time — there is no stream to follow.
- */
-
-import { matchesKey, truncateToWidth, visibleWidth } from "@nanopi/pi-tui";
-import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@nanopi/pi-tui";
+/** Read-only background-agent list and detail dialog, sharing one focused overlay. */
 import type { Theme, ThemeColor } from "@nanopi/pi-coding-agent";
+import { getKeybindings, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@nanopi/pi-tui";
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@nanopi/pi-tui";
+import { stripAnsi } from "../../../utils/ansi.ts";
 import { type SubagentViewEntry, SUBAGENT_VIEW_CHANNEL } from "../../shared-channels.ts";
+import { agentLabel, statusColor, statusLabel, statusMark, subagentKeyLabel, subagentStats } from "./subagent-presentation.ts";
 
-const HEADER_ROWS = 5;
-const FOOTER_ROWS = 2;
+const DIALOG_CHROME_ROWS = 5;
+const LIST_START_ROW = 4;
 
-const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-
-function stripAnsi(text: string): string {
-	return text.replace(ANSI_PATTERN, "");
+function fit(text: string, width: number): string {
+	const clipped = truncateToWidth(text, Math.max(1, width), "…");
+	return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
 }
 
-function pad(text: string, width: number): string {
-	const size = visibleWidth(text);
-	return size >= width ? text : `${text}${" ".repeat(width - size)}`;
+function dialogRows(title: string, subtitle: string, body: readonly string[], hint: string, theme: Theme, width: number, height: number): string[] {
+	const total = Math.max(1, width);
+	const rule = theme.fg("border", "─".repeat(total));
+	return [
+		rule,
+		` ${theme.bold(theme.fg("toolTitle", title))}`,
+		` ${subtitle}`,
+		...body.map((line) => ` ${line}`),
+		` ${theme.fg("dim", hint)}`,
+		rule,
+	].slice(0, height).map((line) => fit(line, total));
 }
 
-/** Parse a channel value as a view snapshot. Anything else renders the empty state. */
 export function viewEntries(value: unknown): readonly SubagentViewEntry[] {
-	if (!SUBAGENT_VIEW_CHANNEL.is(value)) return [];
-	return value.jobs;
-}
-
-/** Colour for a job status. Pure, so tests and the renderer agree. */
-export function statusColor(status: string): ThemeColor {
-	if (status === "completed") return "success";
-	if (["failed", "killed", "timeout", "blocked", "interrupted"].includes(status)) return "error";
-	if (status === "running") return "accent";
-	return "muted";
+	return SUBAGENT_VIEW_CHANNEL.is(value) ? value.jobs : [];
 }
 
 export interface SubagentViewerOptions {
 	theme: Theme;
-	/** Re-render after the selection changes. The host's requestRender is enough. */
 	invalidate?: () => void;
-	/** Called when Esc is pressed. */
 	onClose: () => void;
-	/** Called when Enter confirms the selected job. */
+	/** Notification only; the viewer owns its read-only detail view. */
 	onOpen?: (job: SubagentViewEntry) => void;
 }
 
-function divide(width: number): [number, number] {
-	const usable = Math.max(2, width);
-	const left = Math.max(16, Math.min(48, Math.floor((usable - 1) * 0.42)));
-	return [left, Math.max(1, usable - left - 1)];
-}
-
 export class SubagentViewerComponent implements Component {
-	private readonly theme: Theme;
-	private readonly jobs: readonly SubagentViewEntry[];
-	private readonly onClose: () => void;
-	private readonly onOpen?: (job: SubagentViewEntry) => void;
-	private readonly repaint?: () => void;
-	private selectedIndex = 0;
+	private readonly options: SubagentViewerOptions;
+	private jobs: readonly SubagentViewEntry[];
+	private selectedIndex: number;
 	private height = 24;
+	private scrollTop = 0;
+	private report: SubagentReportComponent | undefined;
 
 	constructor(jobs: readonly SubagentViewEntry[], options: SubagentViewerOptions) {
 		this.jobs = jobs;
-		this.theme = options.theme;
-		this.onClose = options.onClose;
-		this.onOpen = options.onOpen;
-		this.repaint = options.invalidate;
-		// The newest job is what the user just saw in the live block.
-		if (jobs.length > 1) this.selectedIndex = jobs.length - 1;
+		this.options = options;
+		this.selectedIndex = Math.max(0, jobs.length - 1);
 	}
 
-	invalidate(): void {
-		// No cache: render() reads the theme and selection on every pass.
-	}
+	invalidate(): void {}
 
-	/** Index currently selected; exposed for tests and the host. */
 	get selected(): number {
 		return this.selectedIndex;
 	}
 
-	/** Job currently selected; exposed for tests and the host. */
 	get selectedJob(): SubagentViewEntry | undefined {
 		return this.jobs[this.selectedIndex];
 	}
 
+	/** Keep the selected job stable as the producer publishes new progress. */
+	updateJobs(jobs: readonly SubagentViewEntry[]): void {
+		const id = this.selectedJob?.id;
+		this.jobs = jobs;
+		const index = jobs.findIndex((job) => job.id === id);
+		this.selectedIndex = index >= 0 ? index : Math.max(0, Math.min(this.selectedIndex, jobs.length - 1));
+		if (this.selectedJob) this.report?.updateJob(this.selectedJob);
+		else this.report = undefined;
+		this.options.invalidate?.();
+	}
+
+	setHeight(rows: number): void {
+		this.height = Math.max(1, Math.floor(rows));
+		this.report?.setHeight(this.height);
+	}
+
 	handleInput(data: string): void {
-		if (matchesKey(data, "escape")) {
-			this.onClose();
+		if (this.report) {
+			this.report.handleInput(data);
+			this.options.invalidate?.();
 			return;
 		}
-		if (matchesKey(data, "enter")) {
+		const kb = getKeybindings();
+		if (kb.matches(data, "tui.select.cancel")) this.options.onClose();
+		else if (kb.matches(data, "tui.select.up")) this.move(-1);
+		else if (kb.matches(data, "tui.select.down")) this.move(1);
+		else if (kb.matches(data, "tui.select.pageUp")) this.move(-this.pageSize());
+		else if (kb.matches(data, "tui.select.pageDown")) this.move(this.pageSize());
+		else if (kb.matches(data, "tui.select.confirm") && this.selectedJob) {
 			const job = this.selectedJob;
-			if (job) this.onOpen?.(job);
-			return;
-		}
-		if (matchesKey(data, "up")) {
-			this.move(-1);
-			return;
-		}
-		if (matchesKey(data, "down")) {
-			this.move(1);
-			return;
-		}
-		if (matchesKey(data, "pageUp")) {
-			this.move(-Math.max(1, this.bodyRows()));
-			return;
-		}
-		if (matchesKey(data, "pageDown")) {
-			this.move(Math.max(1, this.bodyRows()));
+			this.report = new SubagentReportComponent(job, this.options.theme, () => {
+				this.report = undefined;
+				this.options.invalidate?.();
+			});
+			this.report.setHeight(this.height);
+			this.options.onOpen?.(job);
+			this.options.invalidate?.();
 		}
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (this.report) return this.report.handleMouse(event);
 		if (event.type === "wheel") {
 			this.move(event.wheelDelta && event.wheelDelta < 0 ? -1 : 1);
 			return { handled: true };
 		}
-		if (event.type === "click" && event.y >= HEADER_ROWS && event.y - HEADER_ROWS < this.jobs.length) {
-			this.select(event.y - HEADER_ROWS);
+		if (event.type === "click" && event.y >= LIST_START_ROW) {
+			const row = event.y - LIST_START_ROW;
+			const index = this.scrollTop + Math.floor(row / 2);
+			if (row >= this.pageSize() * 2 || index >= this.jobs.length) return undefined;
+			this.select(index);
 			return { handled: true };
 		}
 		return undefined;
 	}
 
-	private move(direction: number): void {
-		if (this.jobs.length === 0) return;
-		this.select(Math.max(0, Math.min(this.jobs.length - 1, this.selectedIndex + direction)));
+	private move(delta: number): void {
+		if (this.jobs.length > 0) this.select(this.selectedIndex + delta);
 	}
 
 	private select(index: number): void {
 		const next = Math.max(0, Math.min(index, this.jobs.length - 1));
 		if (next === this.selectedIndex) return;
 		this.selectedIndex = next;
-		this.repaint?.();
+		this.options.invalidate?.();
 	}
 
-	/** Set the viewport height so short terminals scroll instead of overflowing. */
-	setHeight(rows: number): void {
-		this.height = Math.max(HEADER_ROWS + FOOTER_ROWS + 1, Math.floor(rows));
-	}
-
-	private bodyRows(): number {
-		return Math.max(3, this.height - HEADER_ROWS - FOOTER_ROWS);
+	private pageSize(): number {
+		return Math.max(1, Math.floor((this.height - DIALOG_CHROME_ROWS - 1) / 2));
 	}
 
 	render(width: number): string[] {
-		const total = Math.max(1, width);
-		const rule = this.theme.fg("border", "─".repeat(Math.max(1, total - 2)));
-		const lines = [
-			rule,
-			this.row(` ${this.theme.bold(this.theme.fg("toolTitle", "Agent command center"))}`, total),
-			this.row(` ${this.theme.fg("dim", "↑/↓ select · enter open · esc close")}`, total),
-			this.row(` ${this.theme.fg("dim", "Tasks")}`, total),
-			rule,
-		];
-
-		if (this.jobs.length === 0) {
-			lines.push(this.row(` ${this.theme.fg("muted", "No subagents in this session.")}`, total), rule);
-			return lines;
+		if (this.report) return this.report.render(width);
+		const theme = this.options.theme;
+		const inner = Math.max(1, width - 2);
+		const running = this.jobs.filter((job) => job.status === "running").length;
+		const position = this.jobs.length > 0 ? ` · ${this.selectedIndex + 1}/${this.jobs.length}` : "";
+		const subtitle = theme.fg("dim", `${running} running · ${this.jobs.length} total${position} · read-only`);
+		const body: string[] = [theme.fg("dim", `Local agents (${this.jobs.length})`)];
+		const pageSize = this.pageSize();
+		this.scrollTop = Math.max(0, Math.min(this.selectedIndex - pageSize + 1, this.jobs.length - pageSize));
+		for (const [offset, job] of this.jobs.slice(this.scrollTop, this.scrollTop + pageSize).entries()) {
+			const selected = this.scrollTop + offset === this.selectedIndex;
+			const cursor = theme.fg("accent", selected ? "›" : " ");
+			const mark = theme.fg(statusColor(job.status), statusMark(job.status));
+			const label = agentLabel(job.scope);
+			const row = `${cursor} ${mark} ${selected ? theme.bold(label) : label}`;
+			body.push(fit(row, inner));
+			body.push(theme.fg("dim", `    ${statusLabel(job.status)} · ${subagentStats(job, width < 60)} · ${job.id}`));
 		}
-
-		const bodyRows = this.bodyRows();
-		const scrollTop = Math.max(0, Math.min(this.selectedIndex - bodyRows + 1, this.jobs.length - bodyRows));
-		const page = this.jobs.slice(scrollTop, scrollTop + bodyRows);
-		const [listWidth, detailWidth] = divide(total);
-		const list = page.map((job, offset) => this.jobRow(job, scrollTop + offset, listWidth));
-		while (list.length < bodyRows) list.push(" ".repeat(listWidth));
-		const detail = detailLines(this.jobs[this.selectedIndex]!, this.theme, detailWidth, bodyRows);
-
-		for (let index = 0; index < bodyRows; index++) {
-			lines.push(this.row(` ${list[index]!}${" ".repeat(Math.max(1, total - 1 - listWidth - detailWidth))}${detail[index] ?? ""}`, total));
-		}
-		lines.push(rule, this.row(` ${this.theme.fg("dim", `${this.selectedIndex + 1}/${this.jobs.length} jobs`)}`, total), rule);
-		return lines;
-	}
-
-	private jobRow(job: SubagentViewEntry, index: number, width: number): string {
-		const selected = index === this.selectedIndex;
-		const cursor = selected ? this.theme.fg("accent", "›") : " ";
-		const status = this.theme.fg(statusColor(job.status), job.status.slice(0, 12));
-		const elapsed = pad(job.elapsed, 5);
-		const summaryWidth = Math.max(1, width - 27);
-		const summary = truncateToWidth(job.scope || job.id, summaryWidth, "…");
-		const line = `${cursor} ${pad(job.id, 6)} ${elapsed} ${pad(status, 12)} ${pad(summary, summaryWidth)}`;
-		return truncateToWidth(selected ? this.theme.bg("selectedBg", pad(line, width)) : pad(line, width), width, "…");
-	}
-
-	private row(text: string, width: number): string {
-		return pad(truncateToWidth(text, width, "…"), width);
+		if (this.jobs.length === 0) body.push(theme.fg("muted", "No subagents in this session."));
+		const hint = `${subagentKeyLabel("tui.select.up")}/${subagentKeyLabel("tui.select.down")} select · ${subagentKeyLabel("tui.select.confirm")} view · ${subagentKeyLabel("tui.select.cancel")} close`;
+		return dialogRows("Background tasks", subtitle, body.slice(0, Math.max(0, this.height - DIALOG_CHROME_ROWS)), hint, theme, width, this.height);
 	}
 }
 
-/** Right-hand pane: the selected job's status, brief and latest report. */
-export function detailLines(
-	job: SubagentViewEntry,
-	theme: Theme,
-	width: number,
-	rows: number,
-): string[] {
+/** Detail sections wrap the full brief/report; only the viewport clips their rows. */
+export function detailLines(job: SubagentViewEntry, theme: Theme, width: number, rows: number): string[] {
 	const lines: string[] = [];
 	const push = (text: string, color: ThemeColor): void => {
-		for (const chunk of wrapPlain(text, Math.max(1, width))) {
-			lines.push(pad(theme.fg(color, chunk), width));
+		for (const line of stripAnsi(text).split("\n")) {
+			for (const chunk of wrapTextWithAnsi(line, Math.max(1, width))) lines.push(theme.fg(color, chunk));
 		}
 	};
-	push(job.scope || job.id, "toolTitle");
-	push(`${job.status} · ${job.elapsed} · ${job.id}`, statusColor(job.status));
-	lines.push("");
-	push("Prompt", "dim");
-	push(job.scope || "(unnamed)", "toolOutput");
+	if (job.recentActivities?.length) {
+		push("Progress", "muted");
+		for (const [index, activity] of job.recentActivities.entries()) {
+			const latest = index === job.recentActivities.length - 1;
+			push(`${latest ? "›" : " "} ${activity}`, latest ? "toolOutput" : "dim");
+		}
+		lines.push("");
+	}
+	push("Prompt", "muted");
+	push(job.prompt || job.scope || "(unnamed)", "toolOutput");
 	lines.push("");
 	const hasReport = job.report.trim().length > 0;
-	push(hasReport ? "Last message" : "Activity", "dim");
-	push(hasReport ? job.report : `${job.detail}\n(no report yet; still running or no output)`, "toolOutput");
-	return lines.slice(0, Math.max(1, rows));
+	push(hasReport ? (job.status === "completed" ? "Result" : "Error / output") : "Activity", "muted");
+	push(hasReport ? job.report : (job.status === "queued" ? "Waiting for dependencies…" : "No report yet."), hasReport && job.status !== "completed" ? "error" : "toolOutput");
+	lines.push("");
+	push(job.detail, "dim");
+	if (job.model) push(`Model: ${job.model}`, "dim");
+	return lines.slice(0, Math.max(0, rows));
 }
 
-/** Wrap plain text into visible-width chunks, preferring a word boundary. */
-function wrapPlain(text: string, width: number): string[] {
-	const chunks: string[] = [];
-	for (const line of text.split("\n")) {
-		if (visibleWidth(line) <= width) {
-			chunks.push(line);
-			continue;
-		}
-		let rest = line;
-		while (visibleWidth(rest) > width) {
-			let cut = 0;
-			let size = 0;
-			for (const char of rest) {
-				const next = size + visibleWidth(char);
-				if (next > width) break;
-				size = next;
-				cut += char.length;
-			}
-			if (cut === 0) cut = rest.charAt(0).length;
-			const head = rest.slice(0, cut);
-			const boundary = head.lastIndexOf(" ");
-			const take = boundary > Math.floor(width / 2) ? boundary : cut;
-			chunks.push(rest.slice(0, take));
-			rest = rest.slice(take).trimStart();
-		}
-		chunks.push(rest);
-	}
-	return chunks;
-}
-
-/** Full-screen read-only report for one job, drawn as a chat-like transcript. */
 export class SubagentReportComponent implements Component {
-	private readonly job: SubagentViewEntry;
+	private job: SubagentViewEntry;
 	private readonly theme: Theme;
 	private readonly onClose: () => void;
 	private scrollTop = 0;
@@ -270,77 +200,48 @@ export class SubagentReportComponent implements Component {
 		this.onClose = onClose;
 	}
 
-	invalidate(): void {
-		// No cache.
+	invalidate(): void {}
+
+	updateJob(job: SubagentViewEntry): void {
+		this.job = job;
 	}
 
 	setHeight(rows: number): void {
-		this.height = Math.max(8, Math.floor(rows));
+		this.height = Math.max(1, Math.floor(rows));
 	}
 
 	handleInput(data: string): void {
-		if (matchesKey(data, "escape")) this.onClose();
-		else if (matchesKey(data, "up") || matchesKey(data, "pageUp")) this.scrollTop = Math.max(0, this.scrollTop - 1);
-		else if (matchesKey(data, "down") || matchesKey(data, "pageDown")) this.scrollTop += 1;
-		else if (matchesKey(data, "home")) this.scrollTop = 0;
+		const kb = getKeybindings();
+		if (kb.matches(data, "tui.select.cancel")) this.onClose();
+		else if (kb.matches(data, "tui.select.up")) this.scrollTop = Math.max(0, this.scrollTop - 1);
+		else if (kb.matches(data, "tui.select.down")) this.scrollTop++;
+		else if (kb.matches(data, "tui.select.pageUp")) this.scrollTop = Math.max(0, this.scrollTop - this.bodyRows());
+		else if (kb.matches(data, "tui.select.pageDown")) this.scrollTop += this.bodyRows();
+		else if (kb.matches(data, "tui.editor.cursorLineStart")) this.scrollTop = 0;
+		else if (kb.matches(data, "tui.editor.cursorLineEnd")) this.scrollTop = Number.MAX_SAFE_INTEGER;
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type !== "wheel") return undefined;
+		this.scrollTop = Math.max(0, this.scrollTop + (event.wheelDelta && event.wheelDelta < 0 ? -1 : 1));
+		return { handled: true };
+	}
+
+	private bodyRows(): number {
+		return Math.max(1, this.height - DIALOG_CHROME_ROWS);
 	}
 
 	render(width: number): string[] {
 		const inner = Math.max(1, width - 2);
-		const rule = this.theme.fg("border", "─".repeat(inner));
-		const heading = `${this.job.id} · ${this.job.status} · ${this.job.elapsed}`;
-		const lines = [
-			rule,
-			this.pad(` ${this.theme.bold(this.theme.fg("toolTitle", heading))}`, inner),
-			this.pad(` ${this.theme.fg("dim", this.job.scope)}`, inner),
-			this.pad(` ${this.theme.fg(statusColor(this.job.status), this.job.status)}`, inner),
-			rule,
-		];
-		const body = transcriptLines(this.job, this.theme, inner);
-		const rows = Math.max(1, this.height - HEADER_ROWS - FOOTER_ROWS);
+		const body = detailLines(this.job, this.theme, inner, Number.MAX_SAFE_INTEGER);
+		const rows = this.bodyRows();
 		this.scrollTop = Math.min(this.scrollTop, Math.max(0, body.length - rows));
-		for (const line of body.slice(this.scrollTop, this.scrollTop + rows)) {
-			lines.push(this.pad(` ${line}`, inner));
-		}
-		lines.push(rule, this.pad(` ${this.theme.fg("dim", "↑/↓ scroll · esc back")}`, inner), rule);
-		return lines;
-	}
-
-	private pad(text: string, width: number): string {
-		return pad(truncateToWidth(text, width, "…"), width);
+		const subtitle = `${this.theme.fg(statusColor(this.job.status), `${statusMark(this.job.status)} ${statusLabel(this.job.status)}`)}${this.theme.fg("dim", ` · ${subagentStats(this.job, width < 60)} · ${this.job.id}`)}`;
+		const hint = `${subagentKeyLabel("tui.select.up")}/${subagentKeyLabel("tui.select.down")} scroll · ${subagentKeyLabel("tui.select.cancel")} back · read-only`;
+		return dialogRows(`Agent › ${stripAnsi(this.job.scope).replace(/\s+/g, " ")}`, subtitle, body.slice(this.scrollTop, this.scrollTop + rows), hint, this.theme, width, this.height);
 	}
 }
 
-/** A report laid out as user prompt, assistant reply and metadata rows. */
-function transcriptLines(job: SubagentViewEntry, theme: Theme, width: number): string[] {
-	const lines: string[] = [];
-	const push = (text: string, color: ThemeColor): void => {
-		for (const chunk of wrapPlain(stripAnsi(text), Math.max(1, width - 6))) {
-			lines.push(theme.fg(color, chunk));
-		}
-	};
-	push("User", "accent");
-	push(job.scope || "(unnamed)", "toolOutput");
-	lines.push("");
-	push("Assistant", "success");
-	const report = job.report.trim()
-		? job.report
-		: `${job.detail}\n(no report yet; still running or no output)`;
-	push(report, "toolOutput");
-	lines.push("");
-	push(`Status: ${job.status} · ${job.elapsed}`, "dim");
-	push(job.detail, "dim");
-	return lines;
-}
-
-/**
- * Bridge between raw terminal input and the read-only viewer.
- *
- * The editor owns Down when it has text, so the bridge consumes Down only when
- * the editor is empty. It captures the latest view snapshot through a channel
- * transform, then opens an overlay component owned by the host, which gives
- * Esc and navigation keys to the viewer until `done` closes it.
- */
 export interface SubagentViewerBridge {
 	onInput(data: string): { consume?: boolean } | undefined;
 	open(): void;
@@ -348,54 +249,44 @@ export interface SubagentViewerBridge {
 }
 
 export interface SubagentViewerBridgeOptions extends SubagentViewerOptions {
-	/** Read the current editor text; a non-empty editor keeps Down for the caret. */
 	getEditorText(): string;
-	/** Open a focused component. The host restores focus to the editor on close. */
-	open(factory: (done: (result: void) => void, terminalRows: number) => Component & { dispose?(): void }): void;
-	/** Open the selected job's full report after Enter. */
-	showReport(job: SubagentViewEntry): void;
-	/** Subscribe to view snapshots; returns an unsubscribe function. */
+	open(factory: (done: (result: void) => void, terminalRows: number) => SubagentViewerComponent): void;
 	subscribe(listener: (jobs: readonly SubagentViewEntry[]) => void): () => void;
 }
 
 export function createSubagentViewerBridge(options: SubagentViewerBridgeOptions): SubagentViewerBridge {
 	let latest: readonly SubagentViewEntry[] = [];
-	let open = false;
+	let active: SubagentViewerComponent | undefined;
+	let opening = false;
 	const unsubscribe = options.subscribe((jobs) => {
 		latest = jobs;
+		active?.updateJobs(jobs);
 	});
-
 	const show = (): void => {
-		if (open) return;
-		open = true;
+		if (opening) return;
+		opening = true;
 		options.open((done, terminalRows) => {
-			const component = new SubagentViewerComponent(latest, {
-				theme: options.theme,
-				invalidate: () => options.invalidate?.(),
+			active = new SubagentViewerComponent(latest, {
+				...options,
 				onClose: () => {
-					open = false;
+					active = undefined;
+					opening = false;
 					done();
-				},
-				onOpen: (job) => {
-					open = false;
-					done();
-					options.showReport(job);
 				},
 			});
-			component.setHeight(terminalRows);
-			return component;
+			active.setHeight(terminalRows);
+			return active;
 		});
 	};
-
 	return {
 		onInput(data) {
-			if (open) return undefined;
-			if (!matchesKey(data, "down") || options.getEditorText().length > 0 || latest.length === 0) return undefined;
+			if (opening || !getKeybindings().matches(data, "tui.editor.cursorDown") || options.getEditorText().length > 0 || latest.length === 0) return undefined;
 			show();
 			return { consume: true };
 		},
 		open: show,
 		dispose() {
+			active = undefined;
 			unsubscribe();
 		},
 	};

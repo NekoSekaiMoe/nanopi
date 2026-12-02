@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentSession } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
@@ -177,6 +178,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	runtime = undefined;
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
@@ -306,6 +308,57 @@ describe("webui per-session turn lock (#601)", () => {
 		const session = await createSession();
 		const { status } = await api(`/chat/attach?session_id=${session}`);
 		expect(status).toBe(404);
+	});
+
+	it("returns historical context without opening a runtime or switching the main session", async () => {
+		const sessionId = await createSession();
+		const info = (await SessionManager.listAll()).find((item) => item.id === sessionId);
+		if (!info) throw new Error("seeded session is missing");
+		const manager = SessionManager.open(info.path);
+		manager.appendMessage({
+			role: "assistant",
+			api: "openai-completions",
+			provider: "faux",
+			model: "alpha",
+			content: [{ type: "text", text: "reply" }],
+			usage: {
+				input: 1000,
+				output: 100,
+				cacheRead: 200,
+				cacheWrite: 50,
+				totalTokens: 1350,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now(),
+		});
+		const mainId = runtime?.session.sessionId;
+		const bind = vi.spyOn(AgentSession.prototype, "bindModules");
+		const detail = await api(`/projects/fixture/sessions/${sessionId.slice(0, 8)}`);
+		expect(detail.status).toBe(200);
+		expect(detail.body.stats.context_usage).toMatchObject({ tokens: 1350, message_count: 2 });
+		expect(detail.body.stats.context_usage.context_window).toBeGreaterThan(0);
+		expect(bind).not.toHaveBeenCalled();
+		expect(runtime?.session.sessionId).toBe(mainId);
+	});
+
+	it("reads context from the pooled runtime after resuming a historical session", async () => {
+		const sessionId = await createSession();
+		const mainId = runtime?.session.sessionId;
+		expect((await openTurn({ message: "resume", session_id: sessionId, request_id: "context-turn" })).status).toBe(
+			200,
+		);
+		await api("/chat/stop-all", { method: "POST" });
+		await untilActive((turns) => turns.length === 0);
+
+		vi.spyOn(AgentSession.prototype, "getContextUsage").mockImplementation(function (this: AgentSession) {
+			const tokens = this.sessionId === sessionId ? 4321 : 999;
+			return { tokens, contextWindow: 10000, percent: tokens / 100 };
+		});
+		const detail = await api(`/projects/fixture/sessions/${sessionId}`);
+		expect(detail.status).toBe(200);
+		expect(detail.body.stats.context_usage.tokens).toBe(4321);
+		expect(runtime?.session.sessionId).toBe(mainId);
 	});
 
 	it("stops every running turn through /chat/stop-all", async () => {

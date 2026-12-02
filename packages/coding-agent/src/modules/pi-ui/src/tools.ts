@@ -16,6 +16,7 @@ import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
 import { BashExecutionComponent } from "../../../modes/interactive/components/bash-execution.ts";
 import { generateDiffString } from "../../../core/tools/edit-diff.ts";
+import { statusColor, statusLabel } from "./subagent-presentation.ts";
 
 interface RowConfig {
   running: string | ((args: Record<string, unknown>) => string);
@@ -93,11 +94,14 @@ const ROWS: Record<string, RowConfig> = {
       return first && typeof first === "object" ? str((first as Record<string, unknown>).question) : "";
     },
   },
-  // The live row is suppressed entirely while the call is in flight: its
-  // work shows up in the "• Exploring" group (see EXPLORE_TOOLS below), and
-  // the call leaves no row behind once it settles — same as Codex, where an
-  // exploration group collapses into the calls it grouped.
-  subagent: { running: "Exploring", done: "Explored", primary: () => "", showPrimary: false },
+  subagent: {
+    running: (args) => args.action === "spawn" || args.action === "continue" ? "Agent" : `Agent ${str(args.action)}`,
+    done: (args) => args.action === "spawn" || args.action === "continue" ? "Agent" : `Agent ${str(args.action)}`,
+    primary: (args) => {
+      const scope = str(args.description) || str(args.jobId) || str(args.task).split("\n")[0]?.replace(/^(?:Task:\s*)*(?:GOAL:\s*)?/i, "");
+      return scope ? `(${scope})` : "";
+    },
+  },
   // @zhushanwen/pi-todo: only plan creation earns a transcript row
   // ("Plan created · N steps"); updates/deletes/clears hide their component
   // entirely and silently advance the Working line (see working.ts).
@@ -390,8 +394,14 @@ function renderExploredResult(
   options: ToolRenderResultOptions,
   theme: Theme,
 ): string {
+  if (options.isPartial) return "";
+  const output = textOutput(result);
+  const status = /^subagent (sa-\d+): (\w+)/.exec(output);
+  if (!options.expanded && status) {
+    return theme.fg("dim", "  ⎿  ") + theme.fg(statusColor(status[2]!), `${statusLabel(status[2]!)} · ${status[1]}`);
+  }
   const calls = groupExploredCalls(extractExploredCalls(result, options.expanded));
-  if (calls.length === 0) return renderOutputText(textOutput(result), options.expanded, theme, SHELL_PREVIEW_LINES);
+  if (calls.length === 0) return renderOutputText(output, options.expanded, theme, SHELL_PREVIEW_LINES);
 
   const lines = selectPreviewLines(
     calls.map((call) => `${call.action}\t${call.detail}`),
@@ -528,10 +538,10 @@ function isPiUiBuiltinTool(name: unknown): boolean {
 /**
  * Tools that only ever look at the repository. Every call of these groups into
  * one "• Exploring" run in the transcript, mirroring Codex's exploring cell:
- * read facts are combined into a single `Read a, b` row, and a running subagent
- * keeps the group open because its output is not in this transcript.
+ * read facts are combined into a single `Read a, b` row. Subagents have their
+ * own progress tree and never become parent Search rows.
  */
-const EXPLORE_TOOLS = new Set(["read", "ls", "grep", "find", "ffgrep", "fffind", "subagent"]);
+const EXPLORE_TOOLS = new Set(["read", "ls", "grep", "find", "ffgrep", "fffind"]);
 
 export interface ExploreCall {
   action: string;

@@ -2,6 +2,9 @@
 
 Status: implemented
 
+布局与快照展示由 [subagent 树形进度与任务弹层](2026-12-02-subagent-claude-style-progress.md)
+部分替代；本文保留只读边界、双通道和编辑框入口的原始决定。
+
 ## Problem
 
 ISSUE #909 / #928：编辑区下方的 Exploring 行只给出 subagent 的一行 scope，最长 60 字符后截断，
