@@ -9,32 +9,29 @@
  *     └ Read AGENTS.md, BUILDING.md
  *       Search spawnJob in packages/coding-agent/src
  *
- * Pi draws finished calls into the chat and in-flight calls below the editor,
- * so the group needs both:
- *   - History: read/ls/grep/find/subagent calls keep no row and no body of
- *     their own (see tools.ts). This module appends one `Read …` line per
- *     finished call, so the chat holds the rows in the order the work
- *     happened; exploringHistoryRenderer keeps each row flat instead of the
- *     default `[pi-ui-exploring]` panel CustomMessageComponent would draw.
- *   - Live: the "• Exploring" header over the rows gathered so far, under the
- *     editor, where the next call is about to land. pi-subagent-mini publishes
- *     its running jobs on the shared subagent channel and those become rows
- *     too, so a live subagent keeps the group open.
+ * Pi draws in-flight calls below the editor: the "• Exploring" header and its
+ * action rows sit there until the turn stops exploring, then collapse.
+ * pi-subagent-mini publishes running jobs on the shared subagent channel so a
+ * live subagent keeps the group open.
  *
- * When the turn stops exploring, the block leaves no trace: the live rows are
- * truncated (the chat keeps the rows), and once a later turn settles, history
- * shows only the "• Explored" row with nothing under it.
+ * Finished calls get no second, delayed row. `tool_result` used to append a
+ * `pi-ui-exploring` custom message with `deliverAs: "nextTurn"`; those rows
+ * landed after the user's next prompt and before the agent answered, reading
+ * as part of the new message. Inline tool rows drawn at call time (see
+ * tools.ts) are now the only transcript record. `exploringHistoryRenderer`
+ * stays registered so sessions that already persisted such a message still
+ * render it flat rather than as a `[pi-ui-exploring]` panel.
  */
 
-import type { AgentToolResult, MessageRenderer, ModuleApi, ModuleUIContext, Theme, ThemeColor } from "@nanopi/pi-coding-agent";
+import type { MessageRenderer, ModuleApi, ModuleUIContext, Theme, ThemeColor } from "@nanopi/pi-coding-agent";
 import type { Component, TUI } from "@nanopi/pi-tui";
 import { Text, truncateToWidth } from "@nanopi/pi-tui";
 import { SUBAGENT_CHANNEL } from "../../shared-channels.ts";
-import { type ExploreCall, exploreCallFor, exploringCalls } from "./tools.ts";
+import type { ExploreCall } from "./tools.ts";
 
 /** Session message pi-subagent-mini appends for a subagent report. */
 const SUBAGENT_COMPLETE_TYPE = "subagent-complete";
-/** The history-row message this module appends per finished exploration call. */
+/** Legacy history-row message; kept so persisted rows from older sessions still render flat. */
 export const EXPLORING_MESSAGE_TYPE = "pi-ui-exploring";
 
 const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -86,16 +83,12 @@ export function exploringRows(calls: readonly ExploreCall[], theme: Theme, width
   return rows;
 }
 
-/** A chat row that lines up with the action rows a live block showed above it. */
-function historyRow(call: ExploreCall, theme: Theme, width: number): string {
-  return actionRow(call, false, theme, width);
-}
-
 /**
- * Chat renderer for those rows: the flat action row itself, at the
- * transcript's outputPad. Without it every row falls back to
- * CustomMessageComponent's default panel — a `[pi-ui-exploring]` label in a
- * tinted box — which breaks the row shape every other tool call uses.
+ * Chat renderer for rows left by older sessions, which persisted
+ * `pi-ui-exploring` messages before the replay was removed. Without it those
+ * rows fall back to CustomMessageComponent's default panel — a
+ * `[pi-ui-exploring]` label in a tinted box — which breaks the row shape every
+ * other tool call uses. New sessions never produce this message type.
  */
 export const exploringHistoryRenderer: MessageRenderer = (message, options) => {
   const content = typeof message.content === "string"
@@ -160,11 +153,9 @@ function liveComponent(tui: TUI, theme: Theme): WidgetComponent {
     render(width: number): string[] {
       const block = liveBlocks.get(tui);
       if (!block || block.collapsed) return [];
-      // Record the size this pass paints at: the rows are pre-coloured, so the
-      // width the widget container hands over is the one to fold against, and
-      // the line count is the rewind length a settle needs.
+      // The line count is the rewind length a settle needs; the rows are
+      // pre-coloured, so fold them against the width the container hands over.
       const rows = exploringRows(block.calls, theme, width);
-      blockWidths.set(tui, Math.max(1, width));
       renderedBlocks.set(tui, { lines: rows.length });
       return rows;
     },
@@ -189,17 +180,6 @@ export function collapseExploringBlock(): void {
       // The next full repaint drops the block anyway.
     }
   }
-}
-
-/** Size the live block is rendered at; the rows are pre-coloured, so ask the TUI. */
-const blockWidths = new WeakMap<object, number>();
-
-function columnWidth(): number {
-  for (const tui of knownTuis) {
-    const width = blockWidths.get(tui);
-    if (width) return width;
-  }
-  return Math.max(1, (process.stdout.columns || 80) - 1);
 }
 
 const skinnedContexts = new WeakSet<object>();
@@ -227,52 +207,13 @@ export function skinSubagentWidget(ui: ModuleUIContext): void {
   });
 }
 
-/** Input fields that name what an exploration call looked at. */
-function exploreDetail(name: string, input: Record<string, unknown>): string {
-  const first = (value: unknown): string => (typeof value === "string" ? value : "");
-  if (name === "read" || name === "ls") return first(input.path);
-  if (name === "grep" || name === "ffgrep" || name === "find" || name === "fffind") {
-    const pattern = first(input.pattern);
-    const path = first(input.path);
-    return name === "grep" || name === "ffgrep" ? (path ? `${pattern} in ${path}` : pattern) : pattern;
-  }
-  return "";
-}
-
 /**
- * Feed the chat the rows the live block showed, and settle the block when the
- * turn stops exploring: a finished turn keeps its rows in history, a report
- * arriving from a subagent settles the block on its own turn.
+ * Settle the live block when the turn stops exploring: a finished turn drops
+ * the rows under the editor, and a subagent report settles the block on its
+ * own turn. No `tool_result` replay is registered — see the module header for
+ * why the delayed history rows were removed.
  */
 export function installExploringBlock(pi: ModuleApi): void {
-  const width = columnWidth;
-
-  pi.on("tool_result", (event, ctx) => {
-    const name = event.toolName;
-    if (name !== "read" && name !== "ls" && name !== "grep" && name !== "find" && name !== "ffgrep" && name !== "fffind" && name !== "subagent") {
-      return;
-    }
-    if (event.isError) return;
-    // A read's own `• Read <path>` row already covers the call when it happens.
-    // This handler replays finished exploration at the start of the NEXT prompt
-    // (`deliverAs: "nextTurn"`), so a read row here lands after the user's new
-    // message and before the agent answers. Keep the inline row, drop the replay.
-    if (name === "read") return;
-    const theme = ctx.ui.theme;
-    const calls = name === "subagent"
-      ? exploringCalls(
-          { content: event.content, details: event.details } as unknown as AgentToolResult<unknown>,
-          false,
-        )
-      : [exploreCallFor(name, exploreDetail(name, event.input))];
-    for (const call of calls) {
-      void pi.sendMessage(
-        { customType: EXPLORING_MESSAGE_TYPE, content: historyRow(call, theme, width()), display: true },
-        { deliverAs: "nextTurn" },
-      );
-    }
-  });
-
   pi.on("agent_settled", () => {
     collapseExploringBlock();
   });
