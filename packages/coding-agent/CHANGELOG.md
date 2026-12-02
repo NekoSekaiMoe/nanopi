@@ -9,6 +9,10 @@
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 - Added `debian/` packaging and `scripts/build-deb.mjs`: release builds (`build-binaries.yml`) and nightly builds (`nightly.yml`) now package `nanopi_<version>_all.deb` (`Architecture: all`, depending on `nodejs (>= 24)`) and publish it alongside `SHA256SUMS` to GitHub Releases and AtomGit
 
+### Changed
+
+- Subagent previews use a Claude-style background-task list and read-only detail view. Running jobs have independent progress trees with recent tool activity and available usage counters; open details refresh as jobs progress, and Esc returns to the task list
+
 ### Fixed
 
 - Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))

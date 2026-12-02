@@ -78,10 +78,26 @@ automatically: Pi UI redirects the TUI renderer lookups on
 extension's definition or execution. Tools with a curated entry get tailored
 verbs (`Searched`, `Fetched`, …); unknown tools get a derived
 `Running <name>` row whose label comes from common argument keys or a compact
-JSON summary. Subagent activity is presented as an `Explored` list. The
-redirect is process-lifetime and survives session switches, so FFF or other
+JSON summary. Subagent calls keep an `Agent (scope)` preview with a compact
+status row; expanding the tool output retains its diagnostic text. Pending
+subagents appear in a separate tree with elapsed time, available tool/token
+counts, and their latest tool activity. Short terminals use compact task rows.
+The redirect is process-lifetime and survives session switches, so FFF or other
 extension implementations keep their flat rendering regardless of package
 load order.
+
+## Subagent viewer
+
+Use `/subagents`, or press Down with an empty editor, to open the read-only
+**Background tasks** list. Up/Down selects a job; Enter opens its details.
+Details show recent progress, the full prompt, and the report or error, updating
+while the job runs. Esc returns to the list; Esc from the list closes it.
+Long reports wrap and support paging. Navigation and hints follow the configured
+selection keybindings. Draft editor text is not consumed or changed.
+
+The live tree and viewer share the display data in `../shared-channels.ts`;
+`src/subagent-presentation.ts` owns their status and counter formatting.
+Counters unavailable from an external runner or restored job are omitted.
 
 ## Version coupling
 
