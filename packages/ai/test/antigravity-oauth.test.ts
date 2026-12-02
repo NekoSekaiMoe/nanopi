@@ -3,6 +3,13 @@ import { antigravityOAuth } from "../src/auth/oauth/antigravity.ts";
 import type { AuthEvent } from "../src/auth/types.ts";
 
 const neverAbortedSignal = new AbortController().signal;
+const nativeFetch = globalThis.fetch;
+
+function callbackUrl(redirectUri: string, params: Record<string, string>): string {
+	const url = new URL(redirectUri);
+	for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+	return url.toString();
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -16,8 +23,10 @@ function getUrl(input: unknown): string {
 }
 
 describe("Antigravity OAuth", () => {
-	it("uses the official client login shape: PKCE, state, aicode, and native Cloud Code headers", async () => {
+	it("completes through the browser callback with the official client login shape", async () => {
 		let authUrl = "";
+		let authInstructions = "";
+		let page: Promise<Response> | undefined;
 		const headers: Record<string, Record<string, string>> = {};
 		let assistCalls = 0;
 		let onboardCalls = 0;
@@ -50,13 +59,16 @@ describe("Antigravity OAuth", () => {
 			const credential = await antigravityOAuth.login({
 				signal: neverAbortedSignal,
 				notify: (event: AuthEvent) => {
-					if (event.type === "auth_url") authUrl = event.url;
+					if (event.type !== "auth_url") return;
+					authUrl = event.url;
+					authInstructions = event.instructions ?? "";
+					// The browser redirects to the loopback callback hosted by the login flow.
+					const params = new URL(authUrl).searchParams;
+					const redirectUri = params.get("redirect_uri") ?? "";
+					page = nativeFetch(callbackUrl(redirectUri, { code: "auth-code", state: params.get("state") ?? "" }));
 				},
 				prompt: async () => {
-					const redirectUri = new URL(authUrl).searchParams.get("redirect_uri");
-					if (!redirectUri) throw new Error("Missing redirect_uri in auth URL");
-					const state = new URL(authUrl).searchParams.get("state");
-					return `${redirectUri}?code=auth-code&state=${state}`;
+					throw new Error("Antigravity login must not ask the user to paste a redirect URL");
 				},
 			});
 
@@ -65,6 +77,9 @@ describe("Antigravity OAuth", () => {
 			expect(credential.env?.ANTIGRAVITY_PROJECT_ID).toBe("project-42");
 			expect(assistCalls).toBe(1);
 			expect(onboardCalls).toBe(2);
+			const callbackPage = await page;
+			expect(callbackPage?.status).toBe(200);
+			expect(await callbackPage?.text()).toContain("Signed in to Google Antigravity.");
 			const auth = new URL(authUrl);
 			expect(auth.searchParams.get("access_type")).toBe("offline");
 			expect(auth.searchParams.get("prompt")).toBe("consent");
@@ -76,6 +91,9 @@ describe("Antigravity OAuth", () => {
 			expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
 			const state = auth.searchParams.get("state");
 			expect(state).toMatch(/^[0-9a-f]{64}$/);
+			// The login tells the user it finishes automatically; no manual paste step remains.
+			expect(authInstructions).toContain("save the credentials");
+			expect(authInstructions).not.toMatch(/paste/i);
 			// The verifier is in the token exchange, not in the browser URL.
 			const tokenBody = fetchMock.mock.calls.find(
 				(call) => getUrl(call[0]) === "https://oauth2.googleapis.com/token",
@@ -100,20 +118,39 @@ describe("Antigravity OAuth", () => {
 		}
 	});
 
-	it("rejects a pasted redirect with a mismatched state", async () => {
+	it("rejects a browser callback with a mismatched state and keeps waiting", async () => {
 		const fetchMock = vi.fn(async (): Promise<Response> => {
 			throw new Error("token request should not run after a state mismatch");
 		});
 		vi.stubGlobal("fetch", fetchMock);
+		let resolveAuthUrl: (() => void) | undefined;
+		const authUrlSeen = new Promise<void>((resolve) => {
+			resolveAuthUrl = resolve;
+		});
+		let callbackPage: Promise<Response> | undefined;
+		const controller = new AbortController();
 		try {
-			await expect(
-				antigravityOAuth.login({
-					signal: neverAbortedSignal,
-					notify: () => undefined,
-					prompt: async () => "http://localhost:51121/oauth-callback?code=auth-code&state=wrong-state",
-				}),
-			).rejects.toThrow("state mismatch");
+			const login = antigravityOAuth.login({
+				signal: controller.signal,
+				notify: (event: AuthEvent) => {
+					if (event.type !== "auth_url") return;
+					const redirectUri = new URL(event.url).searchParams.get("redirect_uri") ?? "";
+					callbackPage = nativeFetch(callbackUrl(redirectUri, { code: "auth-code", state: "wrong-state" }));
+					resolveAuthUrl?.();
+				},
+				prompt: async () => {
+					throw new Error("Antigravity login must not ask the user to paste a redirect URL");
+				},
+			});
+
+			await authUrlSeen;
+			const page = await callbackPage;
+			expect(page?.status).toBe(400);
+			expect(await page?.text()).toContain("State mismatch.");
 			expect(fetchMock).not.toHaveBeenCalled();
+			// A stray callback does not settle the login; only a valid one or an abort does.
+			controller.abort();
+			await expect(login).rejects.toThrow("Login cancelled");
 		} finally {
 			vi.unstubAllGlobals();
 		}
