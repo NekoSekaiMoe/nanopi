@@ -52,6 +52,7 @@ function renderChat(overrides: Partial<ComponentProps<typeof ChatPane>> = {}): s
 		permission: null,
 		userInput: null,
 		plan: [],
+		subagents: [],
 		stats,
 		lastCost: null,
 		models: [model],
