@@ -16,7 +16,7 @@ if (typeof process !== "undefined" && process.versions?.node) {
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import { fetchChatGPTModelIds } from "../chatgpt-models.ts";
 import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
-import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 import { generatePKCE } from "./pkce.ts";
 
@@ -24,7 +24,8 @@ const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const AUTH_BASE_URL = "https://auth.openai.com";
 const AUTHORIZE_URL = `${AUTH_BASE_URL}/oauth/authorize`;
 const TOKEN_URL = `${AUTH_BASE_URL}/oauth/token`;
-const REDIRECT_URI = "http://localhost:1455/auth/callback";
+const CALLBACK_PORT = 1455;
+const CALLBACK_PATH = "/auth/callback";
 const DEVICE_USER_CODE_URL = `${AUTH_BASE_URL}/api/accounts/deviceauth/usercode`;
 const DEVICE_TOKEN_URL = `${AUTH_BASE_URL}/api/accounts/deviceauth/token`;
 const DEVICE_VERIFICATION_URI = `${AUTH_BASE_URL}/codex/device`;
@@ -65,36 +66,6 @@ function createState(): string {
 		throw new Error("OpenAI Codex OAuth is only available in Node.js environments");
 	}
 	return _randomBytes(16).toString("hex");
-}
-
-function parseAuthorizationInput(input: string): { code?: string; state?: string } {
-	const value = input.trim();
-	if (!value) return {};
-
-	try {
-		const url = new URL(value);
-		return {
-			code: url.searchParams.get("code") ?? undefined,
-			state: url.searchParams.get("state") ?? undefined,
-		};
-	} catch {
-		// not a URL
-	}
-
-	if (value.includes("#")) {
-		const [code, state] = value.split("#", 2);
-		return { code, state };
-	}
-
-	if (value.includes("code=")) {
-		const params = new URLSearchParams(value);
-		return {
-			code: params.get("code") ?? undefined,
-			state: params.get("state") ?? undefined,
-		};
-	}
-
-	return { code: value };
 }
 
 function decodeJwt(token: string): JwtPayload | null {
@@ -290,16 +261,16 @@ async function pollOpenAICodexDeviceAuth(device: DeviceAuthInfo, signal: AbortSi
 	});
 }
 
-async function createAuthorizationFlow(
-	originator: string = "nanopi",
-): Promise<{ verifier: string; state: string; url: string }> {
+async function createAuthorizationFlow(): Promise<{ verifier: string; state: string; challenge: string }> {
 	const { verifier, challenge } = await generatePKCE();
-	const state = createState();
+	return { verifier, state: createState(), challenge };
+}
 
+function authorizationUrl(state: string, challenge: string, redirectUri: string, originator: string): string {
 	const url = new URL(AUTHORIZE_URL);
 	url.searchParams.set("response_type", "code");
 	url.searchParams.set("client_id", CLIENT_ID);
-	url.searchParams.set("redirect_uri", REDIRECT_URI);
+	url.searchParams.set("redirect_uri", redirectUri);
 	url.searchParams.set("scope", SCOPE);
 	url.searchParams.set("code_challenge", challenge);
 	url.searchParams.set("code_challenge_method", "S256");
@@ -307,8 +278,7 @@ async function createAuthorizationFlow(
 	url.searchParams.set("id_token_add_organizations", "true");
 	url.searchParams.set("codex_cli_simplified_flow", "true");
 	url.searchParams.set("originator", originator);
-
-	return { verifier, state, url: url.toString() };
+	return url.toString();
 }
 
 function getAccountId(accessToken: string): string | null {
@@ -374,42 +344,44 @@ async function loginOpenAICodex(
 	interaction: ProviderAuthInteraction,
 	options?: LoginOptions,
 ): Promise<OAuthCredential> {
-	const { verifier, state, url } = await createAuthorizationFlow(options?.agentName);
-	// Port 1455 is shared with the Codex CLI; when it is taken, fall back to the pasted redirect URL.
+	const { verifier, state, challenge } = await createAuthorizationFlow();
+	// Port 1455 is shared with the Codex CLI; when it is taken, use a system-assigned free port.
 	const callback = await startOAuthCallbackServer({
 		providerName: "OpenAI",
 		host: getCallbackHost(),
-		port: 1455,
-		path: "/auth/callback",
+		port: CALLBACK_PORT,
+		path: CALLBACK_PATH,
 		state,
 		complete: async (code) => code,
 		signal: interaction.signal,
-	}).catch(() => undefined);
+	}).catch(() =>
+		startOAuthCallbackServer({
+			providerName: "OpenAI",
+			host: getCallbackHost(),
+			port: 0,
+			path: CALLBACK_PATH,
+			state,
+			complete: async (code) => code,
+			signal: interaction.signal,
+		}).catch(() => {
+			throw new Error("OpenAI Codex sign-in needs a local callback port; none could be opened.");
+		}),
+	);
+	const redirectUri = callback.redirectUri;
+	const url = authorizationUrl(state, challenge, redirectUri, options?.agentName ?? "nanopi");
 
 	interaction.notify({
 		type: "auth_url",
 		url,
-		instructions: "A browser window should open. Complete login to finish.",
+		instructions: "Complete login in your browser. nanopi will save the credentials and finish automatically.",
 	});
 
 	try {
-		const result = await waitForCallbackOrManualInput(interaction, callback, {
-			message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
-			placeholder: REDIRECT_URI,
-		});
-		let code: string | undefined;
-		if (result.type === "callback") {
-			code = result.value;
-		} else {
-			const parsed = parseAuthorizationInput(result.input);
-			if (parsed.state && parsed.state !== state) throw new Error("State mismatch");
-			code = parsed.code;
-		}
-
+		const code = await callback.wait();
 		if (!code) throw new Error("Missing authorization code");
-		return await exchangeAuthorizationCodeForCredentials(code, verifier, REDIRECT_URI, interaction.signal);
+		return await exchangeAuthorizationCodeForCredentials(code, verifier, redirectUri, interaction.signal);
 	} finally {
-		callback?.close();
+		callback.close();
 	}
 }
 

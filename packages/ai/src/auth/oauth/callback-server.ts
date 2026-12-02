@@ -7,7 +7,6 @@
 
 import { createServer, type ServerResponse } from "node:http";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
-import type { ProviderAuthInteraction } from "../types.ts";
 
 export interface OAuthCallbackServerOptions<T> {
 	/** Provider name used on the browser page, for example `OpenAI`. */
@@ -160,39 +159,4 @@ export async function startOAuthCallbackServer<T>(
 			server.close();
 		},
 	};
-}
-
-/**
- * Wait for the browser callback, or for the user to paste the code or redirect URL when the browser
- * cannot reach the loopback server (for example over SSH). Without a callback server only the manual
- * prompt is used.
- */
-export async function waitForCallbackOrManualInput<T>(
-	interaction: ProviderAuthInteraction,
-	callback: OAuthCallbackServer<T> | undefined,
-	prompt: { message: string; placeholder: string },
-): Promise<{ type: "callback"; value: T } | { type: "manual"; input: string }> {
-	const manualAbort = new AbortController();
-	let manualError: Error | undefined;
-	const manual = interaction
-		.prompt({ type: "manual_code", ...prompt, signal: manualAbort.signal })
-		.then((input) => {
-			callback?.cancel();
-			return input;
-		})
-		.catch((error: unknown) => {
-			manualError = error instanceof Error ? error : new Error(String(error));
-			callback?.cancel();
-			return undefined;
-		});
-	try {
-		const value = await callback?.wait();
-		if (manualError) throw manualError;
-		if (value !== undefined) return { type: "callback", value };
-		const input = await manual;
-		if (manualError) throw manualError;
-		return { type: "manual", input: input ?? "" };
-	} finally {
-		manualAbort.abort();
-	}
 }
