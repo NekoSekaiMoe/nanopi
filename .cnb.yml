@@ -79,7 +79,7 @@ main:
             MIRROR_SOURCE_REMOTE: https://cnb.cool/$CNB_REPO_SLUG.git
           script: |
             set -eu
-            remote=https://github.com/NekoSekaiMoe/nanopi.git
+            remote=https://github.com/TheAperLab/nanopi.git
             node scripts/mirror.mjs main --remote "$remote" --token-user x-access-token --token-env GH_KEY
             node scripts/mirror.mjs tags --remote "$remote" --token-user x-access-token --token-env GH_KEY
 
