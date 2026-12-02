@@ -487,6 +487,48 @@ describe("permission prompts by frontend", () => {
 		expect(outcome).toMatchObject({ asked: 1, blocked: true });
 	});
 
+	test("delegating a writing subagent asks before the child starts", async () => {
+		// Issue #965: a child runs headless (`--output json -p`), where the gate
+		// cannot prompt. Its only approval point is the parent's `subagent` call,
+		// so that call is gated even though no file is written in this process.
+		const fake = fakeApi();
+		createExtraExtension(fake.api);
+		const notes: string[] = [];
+		const outcome = await runToolCall(
+			fake,
+			{ mode: "tui", hasUI: true, select: async () => "Reject (this call only)" },
+			notes,
+			"subagent",
+			{ action: "spawn", task: "rewrite the config", tools: "read,write,bash" },
+		);
+		expect(outcome).toMatchObject({ asked: 1, blocked: true });
+	});
+
+	test("an applied LSP edit asks, but a preview does not", async () => {
+		// `lsp_edit` writes workspace-wide with apply=true; a dry run changes
+		// nothing and stays outside the gate like the other read-only LSP tools.
+		const fake = fakeApi();
+		createExtraExtension(fake.api);
+		const notes: string[] = [];
+		const preview = await runToolCall(
+			fake,
+			{ mode: "tui", hasUI: true, select: async () => "Reject (this call only)" },
+			notes,
+			"lsp_edit",
+			{ kind: "rename", newName: "renamed", apply: false },
+		);
+		expect(preview).toEqual({ blocked: false, reason: undefined, asked: 0 });
+
+		const applied = await runToolCall(
+			fake,
+			{ mode: "tui", hasUI: true, select: async () => "Reject (this call only)" },
+			notes,
+			"lsp_edit",
+			{ kind: "rename", newName: "renamed", apply: true },
+		);
+		expect(applied).toMatchObject({ asked: 1, blocked: true });
+	});
+
 	test("picking Explain in the dialog pauses the call instead of rejecting it", async () => {
 		// Explain used to return `undefined`, which the gate settled as a dismissal:
 		// the model was told the user rejected the very call they asked about. The
