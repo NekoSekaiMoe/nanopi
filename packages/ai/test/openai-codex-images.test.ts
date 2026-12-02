@@ -74,7 +74,7 @@ describe("Codex hosted image generation", () => {
 		expect(headers.get("chatgpt-account-id")).toBe("acct-1");
 		expect(headers.get("OpenAI-Beta")).toBe("responses=experimental");
 		const body = JSON.parse(String(init?.body));
-		expect(body.model).toBe("gpt-5.5");
+		expect(body.model).toBe("gpt-6.1-sol");
 		expect(body.model).not.toBe("gpt-image-1");
 		expect(body.tools).toEqual([{ type: "image_generation" }]);
 		expect(body.tool_choice).toEqual({ type: "image_generation" });
@@ -118,7 +118,7 @@ describe("Codex hosted image generation", () => {
 		});
 
 		const body = JSON.parse(String(init?.body));
-		expect(body.model).toBe("gpt-5.5");
+		expect(body.model).toBe("gpt-6.1-sol");
 	});
 
 	it("decodes the base64 image and parsed usage", async () => {

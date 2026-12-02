@@ -21,7 +21,7 @@ ChatGPT 账号的 Codex 端点按 chat 模型校验，直接拒绝。
 - `generate_image` 工具在调用 `generateImages()` 时，把当前会话 chat 模型（`ctx.model`）作为
   `ImagesOptions.carrierModel: { provider, id }` 传入，前提是它的 provider 与选中的图片模型一致。
 - `openai-codex-images` 用 `carrierModel.id` 填 `model`；provider 不匹配或没有 carrier 时回落到
-  内置 chat 模型 `gpt-5.5`，保证直接调图片 API 的调用方也不会再发出图片模型 id。
+  内置 chat 模型 `gpt-6.1-sol`，保证直接调图片 API 的调用方也不会再发出图片模型 id。
 - `carrierModel` 加到公共 `ImagesOptions`，provider 各自解释：不需要 carrier 的 `openrouter-images`
   忽略它。校验 provider 一致，避免把 openrouter 的模型 id 塞进 Codex 请求。
 
@@ -42,7 +42,7 @@ catalog 里的 `gpt-image-1` 条目不动——它是正确的 hosted 工具图�
 - Codex 会话生图不再报 `gpt-image-1 is not supported`；`model` 用会话当前 chat 模型，与 oh-my-pi 的
   hosted 路径一致。
 - `ImagesOptions` 多一个可选字段，对现有调用方无破坏；`openrouter-images` 忽略它。
-- 回落的 `gpt-5.5` 需在 Codex 账号下可用；正常会话总会带 carrier，回落只覆盖无会话模型的直接调用。
+- 回落的 `gpt-6.1-sol` 需在 Codex 账号下可用；正常会话总会带 carrier，回落只覆盖无会话模型的直接调用。
 
 ## Testing
 
