@@ -30,6 +30,7 @@ import {
 	type Usage,
 } from "@nanopi/pi-ai";
 import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { getAgentDir, getPackageDir } from "../../config.ts";
@@ -46,6 +47,7 @@ import {
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
+import type { ModelRuntime } from "../../core/model-runtime.ts";
 import type { ContextUsage } from "../../core/modules/types.ts";
 import {
 	buildSessionProjection,
@@ -296,6 +298,31 @@ function modelKey(model: Model<any>): string {
  * `"<prefix> (<status>): <body>"`, so the status is recoverable without
  * wrapping every adapter's error type.
  */
+/**
+ * Browser-login provider cards for /config and /extra/oauth/providers.
+ *
+ * Both OpenAI OAuth flows use the same callback port. Show one sign-in card;
+ * logout still lists each stored credential separately.
+ */
+export async function listOAuthProviderInfos(modelRuntime: Pick<ModelRuntime, "getProviders" | "listCredentials">) {
+	const stored = new Set((await modelRuntime.listCredentials()).map((entry) => entry.providerId));
+	const providers = modelRuntime
+		.getProviders()
+		.filter((provider) => provider.auth.oauth)
+		.map((provider) => ({
+			id: provider.id,
+			name: provider.name ?? provider.id,
+			login_label: provider.auth.oauth?.loginLabel ?? undefined,
+			logged_in: stored.has(provider.id),
+		}));
+	const preferred = providers.find((provider) => provider.id === "openai");
+	return collapseOpenAILoginProviders(
+		providers,
+		(provider) => provider.id,
+		preferred && openAILoginDisplay(preferred),
+	);
+}
+
 export function describeProviderError(raw: string | undefined): { message: string; code?: number } {
 	const text = (raw ?? "").trim();
 	if (!text) return { message: "unknown provider error" };
@@ -2241,24 +2268,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return modelId ? `${provider}/${modelId}` : provider;
 		}
 
-		/**
-		 * Providers whose only documented setup is a browser login (the subscription
-		 * providers: OpenAI/Codex, Anthropic Pro/Max, xAI, Kimi). The settings page
-		 * lists them next to the API-key accounts, because a fresh install has no
-		 * other way to reach them from the browser.
-		 */
-		async function oauthProviderInfos() {
-			const stored = new Set((await services.modelRuntime.listCredentials()).map((entry) => entry.providerId));
-			return services.modelRuntime
-				.getProviders()
-				.filter((provider) => provider.auth.oauth)
-				.map((provider) => ({
-					id: provider.id,
-					name: provider.name ?? provider.id,
-					login_label: provider.auth.oauth?.loginLabel ?? undefined,
-					logged_in: stored.has(provider.id),
-				}));
-		}
+		// Browser-login cards for the settings page; listOAuthProviderInfos owns
+		// the OpenAI group rule and the credential-state lookup.
+		const oauthProviderInfos = () => listOAuthProviderInfos(services.modelRuntime);
 
 		/** The /config payload: model defaults plus the provider-account catalog. */
 		async function configPayload(): Promise<Record<string, unknown>> {

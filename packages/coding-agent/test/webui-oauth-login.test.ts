@@ -6,6 +6,7 @@ import {
 	fauxProvider,
 	InMemoryModelsStore,
 	type OAuthCredential,
+	type Provider,
 	type ProviderStreams,
 } from "@nanopi/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,7 +16,7 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
-import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
+import { listOAuthProviderInfos, runWebuiMode } from "../src/modes/webui/webui-server.ts";
 import { enabledModules } from "../src/modules/index.ts";
 
 // Issue #609: the webui had no OAuth login. The endpoints existed but the page
@@ -27,6 +28,73 @@ import { enabledModules } from "../src/modules/index.ts";
 // store a credential.
 
 const PROVIDER = "faux-oauth";
+
+/** Minimal second subscription row so the OpenAI-style collapse has something to remove. */
+function legacyProvider(): Provider {
+	const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "legacy-alpha", reasoning: false }] });
+	const api: ProviderStreams = {
+		stream: () => {
+			throw new Error("the legacy provider is not expected to stream");
+		},
+		streamSimple: () => {
+			throw new Error("the legacy provider is not expected to stream");
+		},
+	};
+	return createProvider({
+		id: "openai-codex",
+		name: "OpenAI Codex (legacy)",
+		models: faux.models,
+		api,
+		auth: {
+			oauth: {
+				name: "OpenAI (ChatGPT Plus/Pro)",
+				async login() {
+					return credential();
+				},
+				async refresh(current) {
+					return current;
+				},
+				async toAuth() {
+					return { apiKey: "oauth-token" };
+				},
+			},
+		},
+	});
+}
+
+/** Minimal ChatGPT-sign-in row that stands in for the real `openai` provider. */
+function chatGPTProvider(): Provider {
+	const faux = fauxProvider({ provider: "openai", models: [{ id: "alpha", reasoning: false }] });
+	const api: ProviderStreams = {
+		stream: () => {
+			throw new Error("the ChatGPT provider is not expected to stream");
+		},
+		streamSimple: () => {
+			throw new Error("the ChatGPT provider is not expected to stream");
+		},
+	};
+	return createProvider({
+		id: "openai",
+		name: "OpenAI",
+		models: faux.models,
+		api,
+		auth: {
+			oauth: {
+				name: "OpenAI (ChatGPT subscription)",
+				loginLabel: "Sign in with ChatGPT",
+				async login() {
+					return credential();
+				},
+				async refresh(current) {
+					return current;
+				},
+				async toAuth() {
+					return { apiKey: "oauth-token" };
+				},
+			},
+		},
+	});
+}
 
 let runtime: AgentSessionRuntime | undefined;
 let modelRuntime: ModelRuntime | undefined;
@@ -120,6 +188,8 @@ async function startWebui(): Promise<void> {
 		allowModelNetwork: false,
 	});
 	modelRuntime.registerNativeProvider(oauthProvider());
+	modelRuntime.registerNativeProvider(legacyProvider());
+	modelRuntime.registerNativeProvider(chatGPTProvider());
 	const services = await createAgentSessionServices({
 		cwd,
 		agentDir,
@@ -233,6 +303,21 @@ describe("webui oauth login", () => {
 		expect(status).toBe(200);
 		const listed = body.oauth_providers.find((entry: any) => entry.id === PROVIDER);
 		expect(listed).toMatchObject({ name: "Faux Subscription", login_label: "Sign in with Faux", logged_in: false });
+	}, 20_000);
+
+	it("collapses the OpenAI login cards to one ChatGPT sign-in", async () => {
+		const direct = await listOAuthProviderInfos(modelRuntime!);
+		const openaiIds = direct.filter((entry) => entry.id === "openai" || entry.id === "openai-codex");
+		expect(openaiIds).toHaveLength(1);
+		expect(openaiIds[0]).toMatchObject({ id: "openai", name: "OpenAI", login_label: "Sign in with ChatGPT" });
+
+		const { status, body } = await api("/config");
+		expect(status).toBe(200);
+		const entries = body.oauth_providers as Array<{ id: string; login_label?: string }>;
+		expect(entries.some((entry) => entry.id === "openai-codex")).toBe(false);
+		expect(entries.some((entry) => entry.id === "openai" && entry.login_label === "Sign in with ChatGPT")).toBe(true);
+		const extra = await api("/extra/oauth/providers");
+		expect(extra.body.providers.some((entry: any) => entry.id === "openai-codex")).toBe(false);
 	}, 20_000);
 
 	it("answers a select and a manual code, then reports the provider as signed in", async () => {

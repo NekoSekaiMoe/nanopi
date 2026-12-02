@@ -10,6 +10,7 @@ import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@nanopi/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@nanopi/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@nanopi/pi-ai/compat";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { extraBridge } from "@nanopi/pi-extra";
 import type {
 	AutocompleteItem,
@@ -5368,7 +5369,12 @@ export class InteractiveMode {
 				});
 			}
 		}
-		return options.sort((a, b) => a.name.localeCompare(b.name));
+		options.sort((a, b) => a.name.localeCompare(b.name));
+		// The two OpenAI OAuth flows are separate credentials and protocols, but the login
+		// list is one entry: Sign in with ChatGPT. Legacy stays reachable only if that
+		// flow is the only OpenAI option this build ships.
+		const preferred = options.find((option) => option.id === "openai" && option.authType === "oauth");
+		return collapseOpenAILoginProviders(options, (option) => option.id, preferred && openAILoginDisplay(preferred));
 	}
 
 	private async getLogoutProviderOptions(): Promise<AuthSelectorProvider[]> {
