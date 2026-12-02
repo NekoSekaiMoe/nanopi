@@ -1,9 +1,18 @@
-/** Repository exploration history and the independent live subagent tree. */
+/**
+ * Repository exploration history and the independent live subagent tree.
+ *
+ * `tool_result` used to append a `pi-ui-exploring` message with
+ * `deliverAs: "nextTurn"`. Those rows landed after the user's next prompt and
+ * before the agent answered, reading as part of the new message (#931). The
+ * inline tool rows drawn at call time are the only transcript record now;
+ * `exploringHistoryRenderer` stays registered so sessions that already
+ * persisted such a message still render it flat.
+ */
 import type { MessageRenderer, ModuleApi, ModuleUIContext, Theme, ThemeColor } from "@nanopi/pi-coding-agent";
 import { Text, truncateToWidth } from "@nanopi/pi-tui";
 import { SUBAGENT_CHANNEL } from "../../shared-channels.ts";
 import { subagentProgressRows } from "./subagent-presentation.ts";
-import { type ExploreCall, exploreCallFor } from "./tools.ts";
+import { type ExploreCall } from "./tools.ts";
 
 export const EXPLORING_MESSAGE_TYPE = "pi-ui-exploring";
 
@@ -60,28 +69,6 @@ export function skinSubagentWidget(ui: ModuleUIContext): void {
 	}));
 }
 
-function exploreDetail(name: string, input: Record<string, unknown>): string {
-	const first = (value: unknown): string => typeof value === "string" ? value : "";
-	if (name === "read" || name === "ls") return first(input.path);
-	if (name === "grep" || name === "ffgrep" || name === "find" || name === "fffind") {
-		const pattern = first(input.pattern);
-		const path = first(input.path);
-		return name === "grep" || name === "ffgrep" ? (path ? `${pattern} in ${path}` : pattern) : pattern;
-	}
-	return "";
-}
-
 /** Child tool calls belong to their agent, never to the parent's exploration history. */
-export function installExploringBlock(pi: ModuleApi): void {
-	pi.on("tool_result", (event, ctx) => {
-		const name = event.toolName;
-		if (!["ls", "grep", "find", "ffgrep", "fffind"].includes(name) || event.isError) return;
-		// Reads already have an inline row; replaying them would land in the next prompt (#931).
-		const width = Math.max(1, (process.stdout.columns || 80) - 1);
-		const call = exploreCallFor(name, exploreDetail(name, event.input));
-		void pi.sendMessage(
-			{ customType: EXPLORING_MESSAGE_TYPE, content: actionRow(call, false, ctx.ui.theme, width), display: true },
-			{ deliverAs: "nextTurn" },
-		);
-	});
+export function installExploringBlock(_pi: ModuleApi): void {
 }
