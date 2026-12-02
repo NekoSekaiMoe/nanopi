@@ -43,9 +43,11 @@ The retired IDs and their replacements:
 - `groq:qwen/qwen3.6-27b`: replaced by `qwen/qwen3.8-27b` in both the test and the generator's
   `applyThinkingLevelMetadata` override; otherwise the override would silently stop applying.
 - `zai-coding-cn:glm-4.6v`: the China Coding Plan catalog no longer carries it, so the catalog
-  coverage test moves to `glm-5.3-flash` with its current metadata. The zero-cost test now checks
-  `zai:glm-5.3-highspeed` plus `zai-coding-cn:glm-5.4`, since `glm-5.3-highspeed` only survives on
-  the international provider.
+  coverage test moves to `glm-5.3-flash` with its current metadata. The zero-cost test checks
+  `zai:glm-5.2-highspeed` and `zai:glm-5.3-highspeed`. `glm-5.4` has a matching API reference
+  price, so both regional catalogs belong in the reference-price test rather than the zero-cost
+  test. Coding Plan access is subscription-backed, but `processZaiModels` uses the exact model
+  ID's API price when available and falls back to the plan entry's own price otherwise.
 
 ## Decision
 
@@ -57,6 +59,20 @@ retargeted in the same change so the override continues to apply. Plain strings 
 catalog lookups (fixtures, literal model IDs in assertions about unrelated behavior, Bedrock ARNs)
 are left alone.
 
+## Testing
+
+`packages/ai/test/zai-coding-plan-models.test.ts` checks the generated catalog.
+`packages/ai/test/zai-coding-plan-generation.test.ts` separately exercises `processZaiModels`
+through the real generator with synthetic IDs and fixed fetch responses. Both regional plans
+have distinct local prices, and the China API has a conflicting reference price, so the fixture
+checks exact international API matching rather than merely accepting any nonzero price.
+
+The fixture covers absent API IDs, absent API costs, absent plan costs, zero API prices, and
+highspeed IDs with and without exact API references. A paid base model must not supply its
+price to a highspeed ID. The subprocess uses `--json-only`, an explicit `--providers` list,
+and a temporary output directory; it does not regenerate checkout catalogs. Unexpected fetches
+throw, and the test requires empty stderr so caught fetch failures cannot silently pass.
+
 ## Alternatives considered
 
 - **Hand-add retired entries back to the generator**: rejected. The repo's catalog policy is to
@@ -67,6 +83,9 @@ are left alone.
   `undefined` model at runtime.
 - **Delete the affected tests**: rejected. They cover real behavior (thinking payloads, response
   IDs, compaction, reasoning-level mapping) that still needs regression coverage.
+- **Rely only on live zero-price model IDs**: this keeps the tests small, but an upstream API
+  price can appear for any selected ID. The live assertions remain catalog checks; synthetic
+  fixture coverage fixes the matching and fallback inputs independently of catalog drift.
 - **Replace `claude-sonnet-4-5` only in the failing lines**: rejected where a label or assertion is
   tied to the returned model; those strings are updated with the call so the tests do not assert a
   stale ID. Strings that are independent of the catalog lookup are left untouched to keep the diff
@@ -82,3 +101,5 @@ are left alone.
   preserved on models that still ship those behaviors.
 - Future upstream removals will fail `pnpm run typecheck` the same way and require another
   retarget; this note records the current mapping and the rule for choosing replacements.
+- The deterministic pricing fixture adds one generator subprocess per test-file run. It tests
+  the production path without exporting private helpers or duplicating the pricing logic.
