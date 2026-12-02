@@ -359,6 +359,12 @@ export interface ClassifierOptions extends ProviderRequestOptions<ClassifierMode
 }
 
 export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageApi>> {
+	/**
+	 * Chat model whose provider request carries a hosted image tool, when the image API needs one.
+	 * Codex's hosted `image_generation` tool runs under a chat model ID, not an image catalog ID.
+	 * Providers that do not need a carrier ignore it.
+	 */
+	carrierModel?: { provider: string; id: string };
 	/** Desired aspect ratio, e.g. `"1:1"`, `"16:9"`, `"4:3"`, `"9:16"`. Sent to the provider unchanged; supported values depend on the model. */
 	aspectRatio?: string;
 	/** Desired resolution, e.g. `"1K"`, `"2K"`, `"4K"`. Sent to the provider unchanged; supported values depend on the model. */

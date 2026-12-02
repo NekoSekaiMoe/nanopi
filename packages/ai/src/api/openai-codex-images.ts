@@ -21,6 +21,9 @@ import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth" as const;
+// Codex's hosted image tool is invoked under a chat model; an image catalog id
+// like `gpt-image-1` is not accepted by the ChatGPT-account Codex endpoint.
+const DEFAULT_CODEX_CARRIER_MODEL = "gpt-5.5";
 
 interface ImageGenerationCall {
 	type: "image_generation_call";
@@ -115,6 +118,17 @@ function parseUsage(response: CodexImageResponse, model: ImageModel<string>): Us
 	return usage;
 }
 
+/**
+ * The `model` field Codex expects for a hosted `image_generation` request.
+ * Prefer the caller's current chat model so the draw uses the account's selected
+ * model, falling back to a known Codex chat model for direct image-API callers.
+ */
+function resolveCarrierModel(model: ImageModel<string>, options?: ImagesOptions): string {
+	const carrier = options?.carrierModel;
+	if (carrier && carrier.provider === model.provider && carrier.id.trim().length > 0) return carrier.id;
+	return DEFAULT_CODEX_CARRIER_MODEL;
+}
+
 function failureMessage(response: CodexImageResponse, status: number): string {
 	const raw = response.error?.message;
 	const message = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
@@ -145,7 +159,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 		if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
 
 		const body = {
-			model: model.id,
+			model: resolveCarrierModel(model, options),
 			store: false,
 			stream: false,
 			input: buildInput(context),
