@@ -23,7 +23,7 @@ const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth" as const;
 // Codex's hosted image tool is invoked under a chat model; an image catalog id
 // like `gpt-image-1` is not accepted by the ChatGPT-account Codex endpoint.
-const DEFAULT_CODEX_CARRIER_MODEL = "gpt-5.5";
+const DEFAULT_CODEX_CARRIER_MODEL = "gpt-6.1-sol";
 
 interface ImageGenerationCall {
 	type: "image_generation_call";
