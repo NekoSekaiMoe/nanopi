@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Subagent jobs now have a live card above the composer, and their reports render as transcript rows with status, scope, recent activity, brief, and report (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
+
 ### Fixed
 
 - Context usage refreshes after a reply without reloading the page; historical sessions also report an estimate when their recorded model is available

@@ -406,6 +406,8 @@ export interface ModuleWidgetChannelContext<T extends ModuleWidgetChannelContent
 	update(content: T | undefined, options?: ModuleWidgetChannelUpdateOptions): void;
 	/** Register a transform for this ui context. Returns an unsubscribe function. */
 	transform(transform: ModuleWidgetChannelTransform<T>): () => void;
+	/** Watch the latest content without drawing it. Replays the current value on subscribe. */
+	subscribe(listener: (content: T | undefined) => void): () => void;
 }
 
 // ============================================================================

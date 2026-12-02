@@ -280,8 +280,23 @@ export interface SessionStats {
 	};
 }
 
+/** One subagent job, as forwarded from the daemon's widget channel. */
+export interface SubagentJob {
+	id: string;
+	status: string;
+	elapsed: string;
+	scope: string;
+	detail: string;
+	report: string;
+	prompt?: string;
+	model?: string;
+	toolUses?: number;
+	tokens?: number;
+	recentActivities?: readonly string[];
+}
+
 export interface SessionMessage {
-	role: "system" | "user" | "assistant" | "tool";
+	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
 	/** `provider/model` that produced an assistant reply. */
 	provider?: string;
@@ -296,6 +311,8 @@ export interface SessionMessage {
 	images?: ImageData[];
 	/** Usage of an assistant reply; absent for every other role. */
 	usage?: TurnUsage;
+	/** Job snapshot attached to a `subagent` row. */
+	subagent?: SubagentJob;
 	created_at?: number;
 }
 
@@ -572,6 +589,10 @@ export type SSEEvent =
 	| { type: "session_assigned"; session_id: string }
 	| { type: "text"; content: string }
 	| { type: "reasoning"; content: string }
+	/** Live snapshot of every subagent job in this session. */
+	| { type: "subagents"; jobs: SubagentJob[] }
+	/** A job's final report, carried as a transcript row. */
+	| { type: "subagent_report"; message: SessionMessage }
 	| { type: "tool_start"; id: string; name: string; arguments: unknown }
 	| { type: "tool_output"; chunk: string }
 	| { type: "tool_progress"; id: string; progress: string }

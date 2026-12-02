@@ -47,6 +47,7 @@ import {
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
+import { createCustomMessage } from "../../core/messages.ts";
 import type { ModelRuntime } from "../../core/model-runtime.ts";
 import type { ContextUsage } from "../../core/modules/types.ts";
 import {
@@ -60,6 +61,7 @@ import {
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
+import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
@@ -159,12 +161,31 @@ interface WebuiSessionMeta {
 }
 
 /**
+ * One subagent job as the browser sees it. Progress and completion reports ride
+ * the widget channel `pi-subagent-mini` already writes; webui has no terminal
+ * widget, so it forwards the same snapshots over the turn's SSE stream.
+ */
+export interface WebuiSubagentJob {
+	id: string;
+	status: string;
+	elapsed: string;
+	scope: string;
+	detail: string;
+	report: string;
+	prompt?: string;
+	model?: string;
+	toolUses?: number;
+	tokens?: number;
+	recentActivities?: readonly string[];
+}
+
+/**
  * What one assistant reply was billed for, so the transcript bubble can say
  * how long it took and how many tokens it cost. `context` is the prompt the
  * request carried, which is what fills the context window; `cache_read` is the
  * part of it that a cache served.
  */
-export interface WebuiTurnUsage {
+interface WebuiTurnUsage {
 	input: number;
 	output: number;
 	cache_read: number;
@@ -194,7 +215,7 @@ export interface WebuiSessionStats {
 }
 
 interface WebuiSessionMessage {
-	role: "system" | "user" | "assistant" | "tool";
+	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
 	/** `provider/model` that produced an assistant reply. */
 	provider?: string;
@@ -206,6 +227,8 @@ interface WebuiSessionMessage {
 	images?: { media_type: string; data: string }[];
 	/** What this assistant reply was billed for; absent outside assistant replies. */
 	usage?: WebuiTurnUsage;
+	/** Job snapshot carried by a `subagent` transcript row. */
+	subagent?: WebuiSubagentJob;
 	created_at?: number;
 }
 
@@ -790,6 +813,49 @@ function textOfContent(content: string | Array<{ type: string; text?: string }>)
 		.join("");
 }
 
+/** The browser wire shape of a subagent snapshot; see `WebuiSubagentJob`. */
+function subagentJobOf(job: SubagentViewEntry): WebuiSubagentJob {
+	return {
+		id: job.id,
+		status: job.status,
+		elapsed: job.elapsed,
+		scope: job.scope,
+		detail: job.detail,
+		report: job.report,
+		...(job.prompt !== undefined ? { prompt: job.prompt } : {}),
+		...(job.model !== undefined ? { model: job.model } : {}),
+		...(job.toolUses !== undefined ? { toolUses: job.toolUses } : {}),
+		...(job.tokens !== undefined ? { tokens: job.tokens } : {}),
+		...(job.recentActivities !== undefined ? { recentActivities: job.recentActivities } : {}),
+	};
+}
+
+/** `subagent-complete` custom messages are the reports a job actually delivered. */
+function subagentMessageOf(message: AgentMessage): WebuiSessionMessage | null {
+	if (message.role !== "custom") return null;
+	const custom = message as Extract<AgentMessage, { role: "custom" }>;
+	if (custom.customType !== "subagent-complete") return null;
+	const details = (custom.details ?? {}) as { jobId?: unknown; status?: unknown; scope?: unknown };
+	const content = textOfContent(custom.content);
+	return {
+		role: "subagent",
+		content,
+		...(typeof details.jobId === "string"
+			? {
+					subagent: {
+						id: details.jobId,
+						status: typeof details.status === "string" ? details.status : "unknown",
+						elapsed: "",
+						scope: typeof details.scope === "string" ? details.scope : "subagent",
+						detail: "",
+						report: content,
+					},
+				}
+			: {}),
+		created_at: custom.timestamp,
+	};
+}
+
 /** Map an AgentMessage to the webui session-message wire shape. */
 function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 	if (message.role === "user") {
@@ -843,6 +909,9 @@ function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 			...(toolCalls.length ? { tool_calls: toolCalls } : {}),
 			...(assistant.usage ? { usage: turnUsageOf(assistant.usage) } : {}),
 		};
+	}
+	if (message.role === "custom") {
+		return subagentMessageOf(message);
 	}
 	if (message.role === "toolResult") {
 		const result = message as ToolResultMessage;
@@ -930,6 +999,11 @@ export function readSessionMessages(content: string, context?: SessionContextSou
 	for (const entry of entries) {
 		if (entry.type === "message") {
 			const mapped = toWebuiMessage(entry.message);
+			if (mapped) messages.push(mapped);
+		} else if (entry.type === "custom_message" && entry.display) {
+			const mapped = subagentMessageOf(
+				createCustomMessage(entry.customType, entry.content, entry.display, entry.details, entry.timestamp),
+			);
 			if (mapped) messages.push(mapped);
 		} else if (entry.type === "thinking_level_change") {
 			thinkingLevel = entry.thinkingLevel;
@@ -1646,6 +1720,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			for (const send of subscribers) send(event);
 		};
 		const stats = { toolCalls: 0, rounds: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
+		// A subagent job outlives the tool call that spawned it, and its report is a
+		// custom message that starts its own run. Both need a place in the browser:
+		// the widget channel is the only producer of that state, so subscribe to it
+		// here and forward snapshots as `subagent` events on this session's stream.
+		let currentSubagents = new Map<string, WebuiSubagentJob>();
+		let subagentSnapshotSent = false;
+		const sendSubagents = () => {
+			emit({ type: "subagents", jobs: [...currentSubagents.values()] });
+		};
 		// The final assistant message decides the turn outcome; keep its stop
 		// reason and provider error so `done` carries them.
 		let lastStopReason: string | undefined;
@@ -1693,6 +1776,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							lastErrorMessage = undefined;
 							lastErrorCode = undefined;
 						}
+						const custom = subagentMessageOf(message);
+						if (custom) emit({ type: "subagent_report", message: custom });
 					}
 					break;
 				}
@@ -1758,6 +1843,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				case "agent_settled": {
 					if (state.ended) return;
 					state.ended = true;
+					sendSubagents();
 					if (event.aborted) {
 						emit({ type: "stopped" });
 					} else {
@@ -1793,6 +1879,20 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const releaseAskOwner = ownUserInputSession(session.sessionId);
 
 		const eventUnsubscribe = session.subscribe(onEvent);
+		// A webui module has a UI context (for permission prompts), so the subagent
+		// widget channel is live. Only report jobs that belong to this session; the
+		// module registry is shared per runtime, which owns one session at a time.
+		const unsubscribeSubagents = session.moduleRegistry
+			.getUIContext()
+			.channel(SUBAGENT_VIEW_CHANNEL)
+			.subscribe((content) => {
+				if (!content) {
+					currentSubagents = new Map();
+				} else {
+					currentSubagents = new Map(content.jobs.map((job) => [job.id, subagentJobOf(job)]));
+				}
+				if (subagentSnapshotSent) sendSubagents();
+			});
 		// Surface extra-module permission prompts as SSE permission_request events;
 		// POST /chat/permission answers them (see handleApi).
 		const unsubscribeBroker = extraBridge.available
@@ -1834,6 +1934,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const detachAll = () => {
 			eventUnsubscribe();
+			unsubscribeSubagents();
 			unsubscribeBroker?.();
 			unsubscribeAsks?.();
 			releaseAskOwner();
@@ -1902,6 +2003,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					model: model.id,
 				});
 				send({ type: "session_assigned", session_id: session.sessionId });
+				// A tab that joins mid-turn has never seen the snapshot events; send the
+				// current jobs once so an in-flight delegation is visible after reload.
+				sendSubagents();
+				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				void cleared.then(() => {
 					unsubscribe();
@@ -1942,6 +2047,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const model = session.model ?? ({ provider: "", id: "" } as Model<any>);
 				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
 				send({ type: "session_assigned", session_id: session.sessionId });
+				sendSubagents();
+				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				const finishFollow = () => {
 					unsubscribe();

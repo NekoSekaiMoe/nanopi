@@ -1,0 +1,54 @@
+# Agent Note: webui 能看到 subagent 的进度和报告
+
+Status: implemented
+
+## Problem
+
+ISSUE #978：webui 里能派发 subagent，但看不到它跑到哪一步，也看不到它返回的报告。
+
+`pi-subagent-mini` 的状态本来只走两条 TUI 路径：一个每秒刷新的 widget channel（进度），
+一个 `subagent-complete` custom message（最终报告）。webui 绑定模块时传的是 headless UI context，
+widget 没地方画；转写读取只认 `message` entry，`custom_message` 被整体跳过；
+`onEvent` 的 `message_end` 也只处理 assistant/tool。结果是任务在后台跑完，浏览器里只有一张派发卡和
+一句模型自己的总结，用户无法核对子代理到底做了什么。
+
+## Decision
+
+把已有数据顺着 webui 自己的 transport 送进浏览器，不改子代理的运行方式：
+
+- `ModuleWidgetChannelContext.subscribe(listener)` 成为 channel 的只读旁听口。它和 `transform` 分工：
+  transform 把内容画成 TUI widget，subscribe 只把最新内容交给非 TUI 消费者，两者都收到当前值 replay。
+  webui 在 `beginTurn` 时订阅 `SUBAGENT_VIEW_CHANNEL`，把 `SubagentViewEntry` 转成 `WebuiSubagentJob`
+  后用 `subagents` SSE 事件发给这个会话的所有订阅者。首帧（`attach`/`follow`）各发一次快照，
+  之后只在 channel 变化时发；`agent_settled` 再发一次终态，保证收尾状态不会停在 running。
+- `subagent-complete` custom message 在 `message_end` 上发 `subagent_report`，并在
+  `readSessionMessages` 里把 `custom_message` entry 转成 `role: "subagent"` 的转写行。
+  只认 `subagent-complete`，`btw` 等其他 custom 类型保持隐藏。
+- 前端把 `subagents` 快照放进一个可折叠卡片（有活跃任务时展开，全收尾后收起），
+  把 `subagent_report` 和重载后的转写行渲染成 assistant 消息里的 `subagent` block：
+  状态、耗时、工具数、最近活动、brief 和报告都能就地展开。
+
+## Alternatives considered
+
+- **让 webui 自己实现 widget host，把 channel 内容画成终端行。** 最强理由：复用 TUI 那一套 contract，
+  不碰 channel 接口。否决理由：webui 的 UI 是 React，不是 TUI 组件树；widget host 画出来的
+  string/component 无处挂载，反而要再包一层假终端。
+- **让 `subagent` 工具返回时直接把报告塞进 tool_result。** 最强理由：转写天然可见，不用新事件。
+  否决理由：工具 `spawn` 立刻返回job id、报告在几分钟后由 custom message 送达；把两者合并会破坏
+  `wait/status` 的契约，也覆盖不了任务在父会话空闲时结束的情况。
+- **在 webui 后端轮询 session file 找 `subagent` archive entry。** 最强理由：不改运行时接口。
+  否决理由：archive 是 `custom` entry，不进转写投影；每秒扫盘既慢又会和会话写入竞争，
+  而且拿不到正在跑的 job 的进度。
+- **custom message 直接映射为普通 assistant 行。** 最强理由：前端零改动。否决理由：报告和真正的
+  模型回复混在一起，无法给出状态/scope/进度这类结构化信息，也难以区分哪些是子代理产出。
+
+## Consequences
+
+- 收益：用户在 webui 里能看到每个 job 的状态、scope、最近活动、brief 和报告；重载会话后报告仍在转写里。
+- 代价：`ModuleWidgetChannelContext` 多一个 `subscribe`，所有提供自定义 UI context 的 mode 和
+  test harness 都要补一个 no-op 实现（`interactive`/`rpc`/registry no-op/harness 已更新）。
+- 代价：同一份 job 快照可能在 `subagents` 事件和 `subagent_report` 行里各出现一次；
+  前者是进度、后者是转写记录，语义不同，前端分别放在卡片和消息里。
+- 验证：`packages/coding-agent/test/webui-subagent-stream.test.ts` 用真实 HTTP/SSE 钉住 `subagents` 事件；
+  `packages/coding-agent/test/webui-subagent-history.test.ts` 钉住 custom message 到转写行的映射；
+  `packages/webui/test/subagent-contract.test.ts` 钉住两端 wire 和渲染入口。

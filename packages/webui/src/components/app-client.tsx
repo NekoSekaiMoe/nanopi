@@ -585,6 +585,7 @@ export function AppClient() {
 						permission={chat.permission}
 						userInput={chat.userInput}
 						plan={chat.plan}
+						subagents={chat.subagents}
 						stats={chat.stats}
 						statsUnavailable={chat.statsUnavailable}
 						lastCost={chat.lastCost}

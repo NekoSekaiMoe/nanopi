@@ -8,6 +8,7 @@ import {
 	type PlanItem,
 	type SessionMessage,
 	type SessionStats,
+	type SubagentJob,
 	type SSEEvent,
 	type TurnStats,
 	type TurnUsage,
@@ -64,6 +65,11 @@ export interface ReasoningBlock {
 	text: string;
 }
 
+export interface SubagentBlock {
+	kind: "subagent";
+	job: SubagentJob;
+}
+
 export interface ToolBlock {
 	kind: "tool";
 	id: string;
@@ -76,7 +82,7 @@ export interface ToolBlock {
 	progress?: string;
 }
 
-export type UiBlock = TextBlock | ReasoningBlock | ToolBlock;
+export type UiBlock = TextBlock | ReasoningBlock | ToolBlock | SubagentBlock;
 
 export interface UiMessage {
 	id: string;
@@ -170,6 +176,23 @@ function fromSessionMessages(messages: SessionMessage[]): UiMessage[] {
 				blocks,
 				provider: message.provider,
 				usage: message.usage,
+				createdAt: message.created_at,
+			});
+			continue;
+		}
+		if (message.role === "subagent") {
+			const job: SubagentJob = message.subagent ?? {
+				id: randomId(),
+				status: "completed",
+				elapsed: "",
+				scope: "subagent",
+				detail: "",
+				report: message.content,
+			};
+			out.push({
+				id: randomId(),
+				role: "assistant",
+				blocks: [{ kind: "subagent", job: { ...job, report: message.content || job.report } }],
 				createdAt: message.created_at,
 			});
 			continue;
@@ -340,6 +363,8 @@ export function useChat({
 	const [permission, setPermission] = useState<PendingPermission | null>(null);
 	const [userInput, setUserInput] = useState<UserInputRequestEvent | null>(null);
 	const [plan, setPlan] = useState<PlanItem[]>([]);
+	/** Live subagent jobs, mirrored from the daemon's widget snapshots. */
+	const [subagents, setSubagents] = useState<SubagentJob[]>([]);
 	const [approvalMode, setApprovalModeState] = useState<ApprovalMode>("standard");
 	// Session usage as the transcript counts it; undefined until a reply exists.
 	const [stats, setStats] = useState<SessionStats | undefined>(undefined);
@@ -404,6 +429,7 @@ export function useChat({
 			setPermission(null);
 			setUserInput(null);
 			setPlan([]);
+			setSubagents([]);
 			setError(null);
 			setLastCost(null);
 			artifactRef.current = null;
@@ -478,6 +504,7 @@ export function useChat({
 		setPermission(null);
 		setUserInput(null);
 		setPlan([]);
+		setSubagents([]);
 		setError(null);
 		setStats(undefined);
 		setStatsUnavailable(undefined);
@@ -526,6 +553,29 @@ export function useChat({
 					),
 				);
 				break;
+			case "subagents":
+				setSubagents(event.jobs);
+				break;
+			case "subagent_report": {
+				const reported = event.message;
+				const job: SubagentJob = reported.subagent ?? {
+					id: randomId(),
+					status: "completed",
+					elapsed: "",
+					scope: "subagent",
+					detail: "",
+					report: reported.content,
+				};
+				setMessages((current) => [
+					...current,
+					{
+						id: randomId(),
+						role: "assistant",
+						blocks: [{ kind: "subagent", job: { ...job, report: reported.content || job.report } }],
+					},
+				]);
+				break;
+			}
 			case "tool_start":
 				setMessages((current) =>
 					updateLastAssistant(current, (blocks) => [
@@ -955,6 +1005,7 @@ export function useChat({
 		permission,
 		userInput,
 		plan,
+		subagents,
 		approvalMode,
 		stats,
 		statsUnavailable,

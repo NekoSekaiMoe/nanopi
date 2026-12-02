@@ -4,6 +4,7 @@
 
 ### Added
 
+- The webui shows live subagent jobs and their final reports: progress snapshots ride the turn stream, delivered reports are kept as transcript rows, and a reloaded session still shows them (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
 - Added `modules.disabled` in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
 - Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
