@@ -203,6 +203,7 @@ describe("pi-ui subagent viewer", () => {
 	});
 
 	test("bridge preserves drafts, opens once, updates the overlay and unsubscribes", () => {
+		setKeybindings(originalKeys);
 		let editor = "draft";
 		let listener: ((value: readonly SubagentViewEntry[]) => void) | undefined;
 		let overlay: SubagentViewerComponent | undefined;
@@ -227,10 +228,11 @@ describe("pi-ui subagent viewer", () => {
 				}, 24);
 			},
 		});
-		expect(bridge.onInput("\x1b[B")).toBeUndefined();
+		const editorContext = { isEditorFocused: () => true };
+		expect(bridge.onInput("\x1b[B", editorContext)).toBeUndefined();
 		expect(editor).toBe("draft");
 		editor = "";
-		expect(bridge.onInput("\x1b[B")).toEqual({ consume: true });
+		expect(bridge.onInput("\x1b[B", editorContext)).toEqual({ consume: true });
 		bridge.open();
 		expect(opens).toBe(1);
 		overlay!.handleInput("\r");
@@ -259,10 +261,37 @@ describe("pi-ui subagent viewer", () => {
 			},
 			open: () => undefined,
 		});
-		expect(bridge.onInput("\x0e")).toBeUndefined();
+		const context = { isEditorFocused: () => true };
+		expect(bridge.onInput("\x0e", context)).toBeUndefined();
 		receive!(jobs);
-		expect(bridge.onInput("\x1b[B")).toBeUndefined();
-		expect(bridge.onInput("\x0e")).toEqual({ consume: true });
+		expect(bridge.onInput("\x1b[B", context)).toBeUndefined();
+		expect(bridge.onInput("\x0e", context)).toEqual({ consume: true });
+		bridge.dispose();
+	});
+
+	test("bridge leaves Down to a focused dialog over an empty editor", () => {
+		setKeybindings(originalKeys);
+		let receive: ((value: readonly SubagentViewEntry[]) => void) | undefined;
+		let opens = 0;
+		const bridge = createSubagentViewerBridge({
+			theme,
+			onClose: () => undefined,
+			getEditorText: () => "",
+			subscribe: (listener) => {
+				receive = listener;
+				return () => undefined;
+			},
+			open: () => {
+				opens++;
+			},
+		});
+		receive!(jobs);
+		const dialogContext = { isEditorFocused: () => false };
+		expect(bridge.onInput("\x1b[B", dialogContext)).toBeUndefined();
+		expect(opens).toBe(0);
+		const editorContext = { isEditorFocused: () => true };
+		expect(bridge.onInput("\x1b[B", editorContext)).toEqual({ consume: true });
+		expect(opens).toBe(1);
 		bridge.dispose();
 	});
 });

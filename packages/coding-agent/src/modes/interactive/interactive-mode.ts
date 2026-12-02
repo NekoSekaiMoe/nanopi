@@ -107,6 +107,7 @@ import type {
 	ModuleUIDialogOptions,
 	ModuleWidgetOptions,
 	ProjectTrustContext,
+	TerminalInputHandler,
 	WorkingIndicatorOptions,
 } from "../../core/modules/index.ts";
 import { formatDisplayPath, getDisplaySourceInfo, getShortPath } from "../../core/resource-listing.ts";
@@ -536,7 +537,7 @@ export class InteractiveMode {
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
 	private extensionTerminalInputSubscriptions = new Set<{
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
+		handler: TerminalInputHandler;
 		unsubscribe: () => void;
 	}>();
 
@@ -2089,10 +2090,13 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addExtensionTerminalInputListener(
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
-	): () => void {
-		const subscription = { handler, unsubscribe: this.ui.addInputListener(handler) };
+	private addExtensionTerminalInputListener(handler: TerminalInputHandler): () => void {
+		const subscription = {
+			handler,
+			unsubscribe: this.ui.addInputListener((data) =>
+				handler(data, { isEditorFocused: () => this.renderer.getFocusedComponent() === this.editor }),
+			),
+		};
 		this.extensionTerminalInputSubscriptions.add(subscription);
 		return () => {
 			subscription.unsubscribe();

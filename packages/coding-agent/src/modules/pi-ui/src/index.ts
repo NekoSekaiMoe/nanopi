@@ -203,7 +203,7 @@ export default function (pi: ModuleEventsSurface &
     });
     const bridge = viewerBridge;
     openViewer = () => bridge.open();
-    const stopInput = ui.onTerminalInput((data) => bridge.onInput(data) ?? undefined);
+    const stopInput = ui.onTerminalInput((data, context) => bridge.onInput(data, context) ?? undefined);
     const previousDispose = bridge.dispose.bind(bridge);
     bridge.dispose = () => {
       stopInput();
