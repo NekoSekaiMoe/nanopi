@@ -243,7 +243,7 @@ export class SubagentReportComponent implements Component {
 }
 
 export interface SubagentViewerBridge {
-	onInput(data: string): { consume?: boolean } | undefined;
+	onInput(data: string, context: { isEditorFocused(): boolean }): { consume?: boolean } | undefined;
 	open(): void;
 	dispose(): void;
 }
@@ -279,8 +279,17 @@ export function createSubagentViewerBridge(options: SubagentViewerBridgeOptions)
 		});
 	};
 	return {
-		onInput(data) {
-			if (opening || !getKeybindings().matches(data, "tui.editor.cursorDown") || options.getEditorText().length > 0 || latest.length === 0) return undefined;
+		onInput(data, context) {
+			// A dialog such as the permission selector can be focused over an empty
+			// editor. Down must move its selection, not open the viewer underneath.
+			if (
+				opening ||
+				!getKeybindings().matches(data, "tui.editor.cursorDown") ||
+				!context.isEditorFocused() ||
+				options.getEditorText().length > 0 ||
+				latest.length === 0
+			)
+				return undefined;
 			show();
 			return { consume: true };
 		},
