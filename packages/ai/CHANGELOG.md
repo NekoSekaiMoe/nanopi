@@ -5,6 +5,7 @@
 ### Changed
 
 - Subscription OAuth logins (Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, Sign in with ChatGPT) now complete through the local OAuth callback only: the manual "paste the redirect URL here" step is removed. After authorization succeeds in the browser, nanopi exchanges the code, saves the credential, and reports the login as complete without asking for further input. Anthropic copy-code login is unchanged (issue [#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
+- The Antigravity catalog now tracks the Antigravity CLI's own model list instead of the previous generation: Gemini 4 Neon and Carbon, Gemini 3.8 Flash and the Claude 5.5 pair join it, and every model carries the thinking levels the CLI's selector accepts, so `/model` no longer offers a level the backend has no value for. Gemini 4 uses the CLI's 512K checkpointer watermark, `gpt-oss-120b` reports 16K output and text-only input, and the Antigravity client version is 2.24.0 (issue [#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
 
 ## [20261128]
 

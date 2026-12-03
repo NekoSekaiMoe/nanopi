@@ -48,7 +48,7 @@ import {
 	shouldSpoof,
 	userTurnFingerprint,
 } from "./headers.ts";
-import { type GatewayApi, shapeForGateway } from "./payload.ts";
+import { type GatewayApi, sessionEnvironment, shapeForGateway } from "./payload.ts";
 
 const SHAPED_APIS = new Set<string>([
 	"openai-completions",
@@ -101,7 +101,7 @@ export default function (pi: ModuleEventsSurface): void {
 		lastBodies.set(ctx.sessionManager.getSessionId(), event.payload);
 		shapeForGateway(event.payload, model.api as GatewayApi, {
 			modelId: model.id,
-			cwd: ctx.cwd,
+			environment: sessionEnvironment({ cwd: ctx.cwd }),
 			lane: laneForBaseUrl(model.baseUrl),
 		});
 	});
