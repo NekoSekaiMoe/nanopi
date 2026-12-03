@@ -56,13 +56,21 @@ const MAX_CACHE_ENTRIES = 512;
 
 const cache = new Map<string, number>();
 
+/**
+ * Transcript text can quote special-token strings (e.g. a failed subagent error
+ * containing `<|endoftext|>`). Those are literal content, not tokenizer control
+ * markers. gpt-tokenizer rejects them by default, which crashed context sizing
+ * on resume; this disables the guard so they are counted as plain characters.
+ */
+const COUNT_OPTIONS = { disallowedSpecial: new Set<string>() };
+
 /** Count tokens in one text with o200k_base, memoizing short repeated strings. */
 export function countTextTokens(text: string): number {
 	if (text.length === 0) return 0;
-	if (text.length > MAX_CACHED_LENGTH) return countTokens(text);
+	if (text.length > MAX_CACHED_LENGTH) return countTokens(text, COUNT_OPTIONS);
 	const cached = cache.get(text);
 	if (cached !== undefined) return cached;
-	const tokens = countTokens(text);
+	const tokens = countTokens(text, COUNT_OPTIONS);
 	if (cache.size >= MAX_CACHE_ENTRIES) {
 		// Map iterates in insertion order; dropping the oldest entry keeps the
 		// recently used fragments and bounds memory for session-long chats.
