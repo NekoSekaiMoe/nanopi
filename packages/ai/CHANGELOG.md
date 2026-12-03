@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added a `devin` provider that talks to a WindsurfAPI-compatible gateway over OpenAI-compatible chat completions. It signs in through the WindsurfAPI dashboard OAuth flow (`nanopi auth login --provider devin`), defaults to `http://127.0.0.1:3003/v1`, accepts `DEVIN_BASE_URL` (or a login-stored gateway URL) for remote gateways, and forwards the session id as `x-session-id` for sticky routing. The catalog covers the gateway's common model selectors (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
+- Added the `devin` model provider. Run `nanopi auth login --provider devin` to authorize in the browser and finish through a local callback, then select a model such as `devin/swe-2`. Requests use Devin CLI-compatible headers and the unofficial Connect transport, without a gateway or a CLI subprocess. Credentials from the earlier dashboard flow require re-login (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
 
 ### Changed
 

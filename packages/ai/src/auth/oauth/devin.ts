@@ -1,77 +1,98 @@
-/**
- * Devin / WindsurfAPI operator OAuth.
- *
- * WindsurfAPI's dashboard signs an operator in with Google, GitHub, or a
- * password, but it stores the API_KEY hashed and only returns `hasApiKey`.
- * This flow opens the dashboard for that sign-in, then asks for the dashboard
- * password and reads the effective gateway key from the authenticated settings
- * API. `nanopi auth login --provider devin` saves it without a manual models.json.
- *
- * The dashboard owns the upstream Google/GitHub exchange; nanopi only opens
- * it and saves the operator-issued gateway key through the settings API.
- */
-
-import { getProviderEnvValue } from "../../utils/provider-env.ts";
+import { randomBytes } from "node:crypto";
+import { DEVIN_SESSION_TOKEN_PREFIX, parseDevinSessionToken } from "../../devin/session-token.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
+import { generatePKCE } from "./pkce.ts";
 
-const DASHBOARD_TIMEOUT_MS = 30_000;
+// Same authorize and exchange endpoints as WindsurfAPI's local Devin sign-in.
+const AUTHORIZE_URL = "https://app.devin.ai/auth/cli/continue";
+const TOKEN_URL = "https://api.devin.ai/auth/cli/token";
+const SIGN_IN = "Sign in again with `nanopi auth login --provider devin`.";
 
-function getGatewayUrl(): string {
-	return (getProviderEnvValue("DEVIN_BASE_URL") || "http://127.0.0.1:3003").replace(/\/+$/, "");
+async function exchange(code: string, verifier: string, signal: AbortSignal): Promise<OAuthCredential> {
+	if (signal.aborted) throw new Error("Login cancelled");
+	if (code.length > 4096 || !/^[A-Za-z0-9._~-]+$/.test(code)) throw new Error("Invalid Devin authorization code");
+	const deadline = AbortSignal.timeout(20_000);
+	const exchangeSignal = AbortSignal.any([signal, deadline]);
+	let response: Response | undefined;
+	let body: unknown;
+	try {
+		response = await fetch(TOKEN_URL, {
+			method: "POST",
+			redirect: "error",
+			headers: { accept: "application/json", "content-type": "application/json" },
+			body: JSON.stringify({ code, code_verifier: verifier }),
+			signal: exchangeSignal,
+		});
+		if (response.ok) body = await response.json();
+		else await response.body?.cancel();
+		exchangeSignal.throwIfAborted();
+	} catch {
+		if (signal.aborted) throw new Error("Login cancelled");
+		if (deadline.aborted) throw new Error("Devin token exchange timed out");
+		throw new Error(response ? "Devin token exchange returned an invalid response" : "Devin token exchange failed");
+	}
+	if (!response.ok) throw new Error(`Devin rejected the authorization code (HTTP ${response.status})`);
+	const { token, expires } = parseDevinSessionToken(
+		body && typeof body === "object" && "token" in body ? body.token : undefined,
+	);
+	if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
+	return { type: "oauth", access: token, refresh: "", expires };
 }
 
-async function loginDevin(interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
-	const baseUrl = getGatewayUrl();
-	interaction.notify({
-		type: "auth_url",
-		url: `${baseUrl}/dashboard`,
-		instructions: "Sign in with Google, GitHub, or a password, then enter the dashboard password here.",
+async function login(interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
+	const { verifier, challenge } = await generatePKCE();
+	const state = randomBytes(32).toString("base64url");
+	const completion = new AbortController();
+	const signal = AbortSignal.any([interaction.signal, completion.signal]);
+	const callback = await startOAuthCallbackServer({
+		providerName: "Devin",
+		host: "127.0.0.1",
+		port: 0,
+		path: "/callback",
+		state,
+		timeoutMs: 5 * 60_000,
+		signal,
+		complete: (code) => exchange(code, verifier, signal),
 	});
-
-	const password = await interaction.prompt({
-		type: "secret",
-		message: "Enter the WindsurfAPI dashboard password",
-	});
-	const response = await fetch(`${baseUrl}/dashboard/api/settings/credentials`, {
-		method: "PUT",
-		headers: {
-			accept: "application/json",
-			"content-type": "application/json",
-			"x-dashboard-password": password.trim(),
-		},
-		body: JSON.stringify({}),
-		signal: AbortSignal.any([interaction.signal, AbortSignal.timeout(DASHBOARD_TIMEOUT_MS)]),
-	});
-	if (!response.ok) throw new Error(`WindsurfAPI dashboard auth failed (HTTP ${response.status})`);
-	const body: unknown = await response.json();
-	const apiKey =
-		typeof body === "object" && body && "apiKey" in body ? (body as { apiKey?: unknown }).apiKey : undefined;
-	if (typeof apiKey !== "string" || !apiKey.trim()) {
-		throw new Error("WindsurfAPI did not return the gateway API key");
+	try {
+		if (signal.aborted) throw new Error("Login cancelled");
+		const url = new URL(AUTHORIZE_URL);
+		url.search = new URLSearchParams({
+			redirect_uri: callback.redirectUri,
+			state,
+			prompt: "select_account",
+			code_challenge: challenge,
+			code_challenge_method: "S256",
+		}).toString();
+		interaction.notify({
+			type: "auth_url",
+			url: url.href,
+			instructions: "Complete sign-in in a browser that can reach this machine's local callback port.",
+		});
+		const credential = await callback.wait();
+		if (!credential) throw new Error("Missing Devin authorization code");
+		return credential;
+	} finally {
+		callback.close();
+		completion.abort();
 	}
-	return {
-		type: "oauth",
-		access: apiKey.trim(),
-		refresh: "",
-		expires: Number.MAX_SAFE_INTEGER,
-		env: { DEVIN_BASE_URL: `${baseUrl}/v1` },
-	};
 }
 
 export const devinOAuth: OAuthAuth = {
-	name: "Devin (WindsurfAPI) OAuth",
-	loginLabel: "Sign in with WindsurfAPI",
-	notice: [
-		"Opens the WindsurfAPI dashboard for Google, GitHub, or password sign-in and saves the gateway API key. Set DEVIN_BASE_URL for a remote gateway.",
-	],
-	login: loginDevin,
-	async refresh(credential) {
-		return credential;
+	name: "Devin",
+	loginLabel: "Sign in with Devin",
+	isSubscription: true,
+	login,
+	async refresh() {
+		throw new Error(`Devin sessions cannot be refreshed. ${SIGN_IN}`);
 	},
 	async toAuth(credential) {
-		return {
-			apiKey: credential.access,
-			baseUrl: (credential.env?.DEVIN_BASE_URL as string | undefined) || `${getGatewayUrl()}/v1`,
-		};
+		if (!credential.access.startsWith(DEVIN_SESSION_TOKEN_PREFIX)) {
+			throw new Error(`Stored credential is not a Devin session. ${SIGN_IN}`);
+		}
+		const { token, expires } = parseDevinSessionToken(credential.access);
+		if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
+		return { apiKey: token };
 	},
 };

@@ -15,6 +15,7 @@ export * from "./api/azure-openai-responses.lazy.ts";
 export * from "./api/bedrock-converse-stream.lazy.ts";
 export * from "./api/bedrock-mantle-anthropic-messages.lazy.ts";
 export * from "./api/bedrock-mantle-openai-responses.lazy.ts";
+export * from "./api/devin-connect.lazy.ts";
 export * from "./api/google-generative-ai.lazy.ts";
 export * from "./api/google-vertex.lazy.ts";
 export * from "./api/nanopi-messages.lazy.ts";
@@ -35,6 +36,7 @@ export * from "./providers/images/register-builtins.ts";
 import { anthropicMessagesApi } from "./api/anthropic-messages.lazy.ts";
 import { azureOpenAIResponsesApi } from "./api/azure-openai-responses.lazy.ts";
 import { bedrockConverseStreamApi } from "./api/bedrock-converse-stream.lazy.ts";
+import { devinConnectApi } from "./api/devin-connect.lazy.ts";
 import { googleGenerativeAIApi } from "./api/google-generative-ai.lazy.ts";
 import { googleVertexApi } from "./api/google-vertex.lazy.ts";
 import { nanopiMessagesApi } from "./api/nanopi-messages.lazy.ts";
@@ -114,6 +116,7 @@ const BUILTIN_APIS: [Api, ProviderStreams][] = [
 	["google-generative-ai", googleGenerativeAIApi()],
 	["google-vertex", googleVertexApi()],
 	["bedrock-converse-stream", bedrockConverseStreamApi()],
+	["devin-connect", devinConnectApi()],
 	["nanopi-messages", nanopiMessagesApi()],
 ];
 

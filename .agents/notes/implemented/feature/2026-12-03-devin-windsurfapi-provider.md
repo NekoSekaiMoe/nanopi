@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/agent/nanopi#988
 
+> 登录与模型传输已由 [Devin 官网授权与 Connect 直连](../bug-fix/2026-12-03-devin-loopback-connect.md) 取代。以下记录旧网关方案的凭据边界和取舍。
+
 ## Problem
 
 Issue #988 要求参考 `dwgx/WindsurfAPI` 给 nanopi 加 Devin API 登录和请求头支持。WindsurfAPI 是自托管网关：dashboard 用 Google/GitHub/password 登录 operator，对外 OpenAI 兼容端点只认网关自己的 `API_KEY`；上游会话 token（`devin-session-token$...`）只在网关账号池内部使用，连 Bearer 校验都过不了。

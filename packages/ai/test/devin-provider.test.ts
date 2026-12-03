@@ -1,0 +1,348 @@
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { streamSimple } from "../src/api/devin-connect.ts";
+import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
+import { devinOAuth } from "../src/auth/oauth/devin.ts";
+import type { ProviderAuthInteraction } from "../src/auth/types.ts";
+import { bytesField, decodeProto, messageField, uintField } from "../src/devin/connect-wire.ts";
+import { DEVIN_CONNECT_URL } from "../src/devin/endpoint.ts";
+import { createModels } from "../src/models.ts";
+import { devinProvider } from "../src/providers/devin.ts";
+import type { AssistantMessage, Model } from "../src/types.ts";
+import { isModelType } from "../src/utils/model-operations.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
+
+const nativeFetch = globalThis.fetch;
+const tokenUrl = "https://api.devin.ai/auth/cli/token";
+const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+const controllers: AbortController[] = [];
+
+function jwt(claims: object) {
+	return `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.fixture`;
+}
+const token = `devin-session-token$${jwt({ sub: "test-account" })}`;
+
+function signIn() {
+	const controller = new AbortController();
+	controllers.push(controller);
+	const authorization = Promise.withResolvers<URL>();
+	const interaction: ProviderAuthInteraction = {
+		signal: controller.signal,
+		prompt: async () => {
+			throw new Error("Devin uses the browser callback only");
+		},
+		notify(event) {
+			if (event.type === "auth_url") authorization.resolve(new URL(event.url));
+		},
+	};
+	return { interaction, authorize: authorization.promise, controller };
+}
+
+function callback(url: URL, correctState = true) {
+	const redirect = new URL(url.searchParams.get("redirect_uri") ?? "");
+	redirect.searchParams.set("state", correctState ? (url.searchParams.get("state") ?? "") : "wrong-state");
+	redirect.searchParams.set("code", "test-code");
+	return redirect;
+}
+
+function frame(flags: number, ...fields: Buffer[]): Buffer {
+	const bytes = Buffer.concat(fields);
+	const payload = flags & 1 ? gzipSync(bytes) : bytes;
+	const header = Buffer.alloc(5);
+	header[0] = flags;
+	header.writeUInt32BE(payload.length, 1);
+	return Buffer.concat([header, payload]);
+}
+
+function reply(...frames: Buffer[]) {
+	const body = Buffer.concat(frames);
+	return new Response(
+		new ReadableStream({
+			start(controller) {
+				for (let offset = 0; offset < body.length; offset += 3)
+					controller.enqueue(body.subarray(offset, offset + 3));
+				controller.close();
+			},
+		}),
+		{ headers: { "content-type": "application/connect+proto" } },
+	);
+}
+const end = frame(2, Buffer.from("{}"));
+
+function submessage(fields: ReturnType<typeof decodeProto>, tag: number, index = 0) {
+	const field = fields.get(tag)?.[index];
+	if (!Buffer.isBuffer(field)) throw new Error(`Expected protobuf submessage ${tag}`);
+	return decodeProto(field);
+}
+
+function requestFields(init: RequestInit | undefined) {
+	const body = init?.body;
+	if (!Buffer.isBuffer(body)) throw new Error("Expected a Connect request body");
+	expect(body[0]).toBe(0);
+	expect(body.readUInt32BE(1)).toBe(body.length - 5);
+	return decodeProto(body.subarray(5));
+}
+
+function sweModel(): Model<"devin-connect"> {
+	const candidate = devinProvider()
+		.getModels()
+		.find((entry) => entry.id === "swe-2");
+	if (candidate?.api !== "devin-connect" || !isModelType(candidate, "chat")) {
+		throw new Error("Missing built-in Devin SWE-2 model");
+	}
+	return candidate as Model<"devin-connect">;
+}
+
+afterEach(() => {
+	for (const controller of controllers.splice(0)) controller.abort();
+	vi.unstubAllGlobals();
+});
+
+// Regression for #988: sign in with Devin, then use that credential for built-in SWE models.
+describe("Devin provider", () => {
+	it("uses an official browser callback to sign in and stream a SWE response with the saved session", async () => {
+		const { interaction, authorize } = signIn();
+		const tokenFetch = vi.fn<typeof nativeFetch>(async () => Response.json({ token: jwt({ sub: "test-account" }) }));
+		vi.stubGlobal("fetch", tokenFetch);
+		const credentials = new InMemoryCredentialStore();
+		const models = createModels({ credentials });
+		const provider = devinProvider();
+		models.setProvider(provider);
+		expect(provider.auth.apiKey).toBeUndefined();
+		expect(provider.auth.oauth?.loginLabel).toBe("Sign in with Devin");
+		const login = models.login("devin", "oauth", interaction);
+		void login.catch(() => undefined);
+		const url = await authorize;
+		expect(`${url.origin}${url.pathname}`).toBe("https://app.devin.ai/auth/cli/continue");
+		expect(url.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/callback$/);
+		expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+		expect(url.searchParams.has("client_secret")).toBe(false);
+		expect(url.searchParams.has("client_id")).toBe(false);
+		const refused = await nativeFetch(callback(url, false));
+		expect(refused.status).toBe(400);
+		expect(tokenFetch).not.toHaveBeenCalled();
+		const response = await nativeFetch(callback(url));
+		expect(response.status).toBe(200);
+		expect(await login).toMatchObject({ type: "oauth", access: token, refresh: "" });
+		expect(await credentials.read("devin")).toEqual(await login);
+		const exchange = tokenFetch.mock.calls[0];
+		expect(exchange?.[0]).toBe(tokenUrl);
+		expect(exchange?.[1]).toMatchObject({ method: "POST", redirect: "error" });
+		const body = JSON.parse(String(exchange?.[1]?.body)) as { code: string; code_verifier: string };
+		expect(body.code).toBe("test-code");
+		expect(createHash("sha256").update(body.code_verifier).digest("base64url")).toBe(
+			url.searchParams.get("code_challenge"),
+		);
+
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(frame(0, bytesField(3, "SWE reply"), uintField(5, 2)), end),
+		);
+		const result = await models.streamSimple(sweModel(), context, { fetch }).result();
+		expect(result).toMatchObject({
+			model: "swe-2",
+			stopReason: "stop",
+			content: [{ type: "text", text: "SWE reply" }],
+		});
+		const request = fetch.mock.calls[0];
+		expect(request?.[0]).toBe(DEVIN_CONNECT_URL);
+		expect(new Headers(request?.[1]?.headers).get("authorization")).toBe(`Basic ${token}-${token}`);
+		expect(requestFields(request?.[1]).get(21)).toEqual([Buffer.from("swe-2-medium")]);
+	});
+
+	it("cancels the callback without attempting a token exchange", async () => {
+		const { interaction, authorize, controller } = signIn();
+		const fetch = vi.fn<typeof nativeFetch>();
+		vi.stubGlobal("fetch", fetch);
+		const login = devinOAuth.login(interaction);
+		const result = expect(login).rejects.toThrow("Login cancelled");
+		const url = await authorize;
+		controller.abort();
+		await result;
+		expect(fetch).not.toHaveBeenCalled();
+		await expect(nativeFetch(callback(url))).rejects.toThrow();
+	});
+
+	it("does not accept a token bound to a different client", async () => {
+		const { interaction, authorize } = signIn();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ token: jwt({ aud: "devin-cli", sub: "test-account" }) })),
+		);
+		const login = devinOAuth.login(interaction);
+		const result = expect(login).rejects.toThrow("client-bound credential");
+		const response = await nativeFetch(callback(await authorize));
+		expect(response.status).toBe(502);
+		await result;
+	});
+
+	it("rejects a legacy gateway key and an expired Devin session at auth resolution", async () => {
+		const credential = {
+			type: "oauth" as const,
+			access: "sk-test-gateway",
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		};
+		await expect(devinOAuth.toAuth(credential)).rejects.toThrow("not a Devin session");
+		await expect(
+			devinOAuth.toAuth({ ...credential, access: `devin-session-token$${jwt({ exp: 1 })}` }),
+		).rejects.toThrow("expired");
+	});
+});
+
+describe("Devin CLI Connect transport", () => {
+	it("sends the required headers and streams split protobuf frames, reasoning and usage", async () => {
+		const model = sweModel();
+		const text = Buffer.from("你好");
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(
+				frame(1, bytesField(9, "reasoning")),
+				frame(0, bytesField(3, text.subarray(0, 1))),
+				frame(0, bytesField(3, text.subarray(1))),
+				frame(
+					0,
+					uintField(5, 2),
+					messageField(7, [uintField(2, 10), uintField(3, 5), uintField(4, 4), uintField(5, 3)]),
+				),
+				end,
+			),
+		);
+		const stream = streamSimple(model, context, {
+			apiKey: token,
+			fetch,
+			maxTokens: 1024,
+			reasoning: "high",
+			sessionId: "session-1",
+			headers: { Authorization: "override", Host: "not-devin.test", "X-Custom": "value" },
+		});
+		const events: string[] = [];
+		for await (const event of stream) events.push(event.type);
+		expect(events).toEqual([
+			"start",
+			"thinking_start",
+			"thinking_delta",
+			"thinking_end",
+			"text_start",
+			"text_delta",
+			"text_end",
+			"done",
+		]);
+		expect(await stream.result()).toMatchObject({
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "reasoning" },
+				{ type: "text", text: "你好" },
+			],
+			usage: { input: 10, output: 5, cacheWrite: 4, cacheRead: 3, totalTokens: 22 },
+		});
+		const [url, init] = fetch.mock.calls[0] ?? [];
+		expect(url).toBe(DEVIN_CONNECT_URL);
+		expect(init).toMatchObject({ method: "POST", redirect: "error" });
+		expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+			accept: "*/*",
+			authorization: `Basic ${token}-${token}`,
+			"connect-protocol-version": "1",
+			"content-type": "application/connect+proto",
+			"connect-accept-encoding": "gzip",
+			"user-agent": "connect-es/2.0.0",
+			"x-custom": "value",
+		});
+		const proto = requestFields(init);
+		const metadata = submessage(proto, 1);
+		expect(metadata.get(1)).toEqual([Buffer.from("nanopi")]);
+		expect(metadata.get(3)).toEqual([Buffer.from(token)]);
+		expect(submessage(proto, 8).get(2)).toEqual([1024n]);
+		expect(proto.get(16)).toEqual([Buffer.from("session-1")]);
+		expect(proto.get(21)).toEqual([Buffer.from("swe-2-high")]);
+	});
+
+	it("round-trips native tool calls and results without requiring the Devin CLI", async () => {
+		const model = sweModel();
+		const earlier: AssistantMessage = {
+			role: "assistant",
+			model: model.id,
+			provider: "devin",
+			api: "devin-connect",
+			timestamp: 2,
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "prior", name: "read", arguments: { path: "a" } }],
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		};
+		const toolContext = normalizeContext({
+			systemPrompt: "Inspect the file.",
+			tools: [{ name: "read", description: "Read a file", parameters: Type.Object({ path: Type.String() }) }],
+			messages: [
+				{ role: "user", content: "open", timestamp: 1 },
+				earlier,
+				{
+					role: "toolResult",
+					toolCallId: "prior",
+					toolName: "read",
+					content: [{ type: "text", text: "content" }],
+					isError: false,
+					timestamp: 3,
+				},
+			],
+		});
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(
+				frame(0, messageField(6, [bytesField(1, "next"), bytesField(2, "read")])),
+				frame(0, messageField(6, [bytesField(3, '{"pa')])),
+				frame(0, messageField(6, [bytesField(3, 'th":"b"}')]), uintField(5, 10)),
+				end,
+			),
+		);
+		const result = await streamSimple(model, toolContext, { apiKey: token, fetch }).result();
+		expect(result).toMatchObject({
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "next", name: "read", arguments: { path: "b" } }],
+		});
+		const proto = requestFields(fetch.mock.calls[0]?.[1]);
+		expect(submessage(proto, 10).get(2)).toEqual([Buffer.from("Read a file")]);
+		expect(submessage(submessage(proto, 3, 1), 6).get(1)).toEqual([Buffer.from("prior")]);
+		expect(submessage(proto, 3, 2).get(7)).toEqual([Buffer.from("prior")]);
+	});
+
+	it("never sends credentials to a different destination or uses a gateway key", async () => {
+		const model = sweModel();
+		const fetch = vi.fn<typeof nativeFetch>();
+		const wrongHost = await streamSimple({ ...model, baseUrl: "https://test.invalid/v1" }, context, {
+			apiKey: token,
+			fetch,
+		}).result();
+		expect(wrongHost.errorMessage).toContain("only supports the official endpoint");
+		const wrongKey = await streamSimple(model, context, { apiKey: "sk-test-gateway", fetch }).result();
+		expect(wrongKey.errorMessage).toContain("No Devin session");
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("fails incomplete turns and rejects protocol errors without displaying the upstream body", async () => {
+		const model = sweModel();
+		const partial = frame(0, bytesField(3, "partial"), uintField(5, 2));
+		const fetch = vi
+			.fn<typeof nativeFetch>()
+			.mockResolvedValueOnce(reply(partial))
+			.mockResolvedValueOnce(
+				reply(
+					partial,
+					frame(2, Buffer.from(JSON.stringify({ error: { code: "permission_denied", message: token } }))),
+				),
+			);
+		expect(await streamSimple(model, context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: expect.stringContaining("before its end frame"),
+		});
+		expect(await streamSimple(model, context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Devin Connect denied access to this model or request",
+		});
+	});
+});

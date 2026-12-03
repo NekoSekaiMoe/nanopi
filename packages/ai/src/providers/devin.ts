@@ -1,27 +1,22 @@
-import { openAICompletionsApi } from "../api/openai-completions.lazy.ts";
+import { devinConnectApi } from "../api/devin-connect.lazy.ts";
 import { lazyOAuth } from "../auth/helpers.ts";
 import { loadDevinOAuth } from "../auth/oauth/load.ts";
 import { createProvider, type Provider } from "../models.ts";
 import { DEVIN_MODELS } from "./devin.models.ts";
-import { withDevinHeaders } from "./devin-headers.ts";
 
-/**
- * Devin API through a WindsurfAPI-compatible gateway. The dashboard OAuth flow
- * issues the gateway key nanopi sends as `Authorization: Bearer`; there is no
- * separate API-key login. `DEVIN_BASE_URL` points at a remote gateway.
- */
-export function devinProvider(): Provider<"openai-completions"> {
-	return createProvider<"openai-completions">({
+export function devinProvider(): Provider<"devin-connect"> {
+	return createProvider<"devin-connect">({
 		id: "devin",
-		name: "Devin (WindsurfAPI)",
+		name: "Devin",
 		auth: {
 			oauth: lazyOAuth({
-				name: "Devin (WindsurfAPI) OAuth",
-				loginLabel: "Sign in with WindsurfAPI",
+				name: "Devin",
+				loginLabel: "Sign in with Devin",
+				isSubscription: true,
 				load: loadDevinOAuth,
 			}),
 		},
 		models: Object.values(DEVIN_MODELS),
-		api: { "openai-completions": withDevinHeaders(openAICompletionsApi()) },
+		api: devinConnectApi(),
 	});
 }
