@@ -35,10 +35,12 @@ it, so a report never races the run that is settling.
 
 ## What the code enforces
 
-**Sessions, not one-shot briefs.** A child runs with its own session file and the
-tool records the session id. `continue` appends a new round to that same
-transcript with the previous report as context, so a follow-up brief only has to
-say what changed instead of restating everything the child already knows.
+**One-shot children, no orphan transcripts.** A nanopi child runs with
+`--no-session`: its brief is never written to `~/.nanopi/agent/sessions`, no
+matter how the child exits. The output and the full report are kept in the
+parent's session as a `subagent-job` entry. `continue` passes the previous
+report back as context, so a follow-up brief only has to say what changed
+instead of restating everything the child already knows.
 
 **Dependencies.** `dependsOn: ["sa-1", "sa-2"]` means the job does not start until
 both settle, and that it starts with their reports already in its brief:
