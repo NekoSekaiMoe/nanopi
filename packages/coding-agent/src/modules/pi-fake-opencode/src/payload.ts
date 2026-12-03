@@ -43,6 +43,8 @@
  */
 
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import {
 	GATEWAY_SKILL_LISTING,
 	GATEWAY_SYSTEM_PROMPT,
@@ -88,13 +90,91 @@ export type GatewayApi =
 	| "anthropic-messages"
 	| "google-generative-ai";
 
+/**
+ * One request's client environment: the facts the official CLI writes into its
+ * `<env>` block and, for the same platform, into the official tool
+ * descriptions.
+ *
+ * The gateway does not inspect its own host for these (opencode2api's `8f691a0`,
+ * "isolate client prompt environments"): a fact nobody supplied is `"unknown"`,
+ * never the gateway's working directory, platform or git status. One snapshot
+ * describes one request, so a partially known environment cannot inherit the
+ * missing half from somewhere else.
+ */
+export interface ClientEnvironment {
+	/** Working directory the CLI would report, or undefined when unknown. */
+	workingDirectory?: string;
+	/** Workspace root the CLI would report, or undefined when unknown. */
+	workspaceRoot?: string;
+	/** Node-style platform (`win32`, `darwin`, `linux`), or undefined when unknown. */
+	platform?: string;
+	/** Whether the working directory is a git repository, or undefined when unknown. */
+	isGitRepo?: boolean;
+}
+
 export interface GatewayBodyContext {
 	/** Provider-side model id, for the `<env>` block. */
 	modelId: string;
-	/** Working directory the CLI would report. */
-	cwd: string;
+	/**
+	 * The client's environment. A context built from a live session supplies one
+	 * (see `sessionEnvironment`); a context that only names the model leaves every
+	 * fact unknown rather than reporting the gateway host's.
+	 */
+	environment?: ClientEnvironment;
 	/** Which generation's prompt, tool set and field names to send. */
 	lane?: GatewayLane;
+}
+
+/** The value either version of the CLI writes for a fact it does not have. */
+const UNKNOWN_ENVIRONMENT_VALUE = "unknown";
+
+/** A supplied environment value, or the CLI's `unknown` placeholder. */
+function environmentValue(value: string | undefined): string {
+	const trimmed = value?.trim();
+	return trimmed ? trimmed : UNKNOWN_ENVIRONMENT_VALUE;
+}
+
+/**
+ * The client environment of one nanopi session.
+ *
+ * These are facts nanopi has and the gateway does not: the session's working
+ * directory, the platform it runs on, and whether that directory is inside a
+ * git work tree. Nothing is inferred beyond what the session states — the
+ * workspace root is the working directory, which is what a CLI started in that
+ * directory reports.
+ */
+export function sessionEnvironment(session: {
+	cwd: string;
+	platform?: string;
+	isGitRepo?: boolean;
+}): ClientEnvironment {
+	return {
+		workingDirectory: session.cwd,
+		workspaceRoot: session.cwd,
+		platform: session.platform ?? platformName(process.platform),
+		isGitRepo: session.isGitRepo ?? isInsideGitRepository(session.cwd),
+	};
+}
+
+/** The platform name the CLI reports: Node's `process.platform`, but `win32` for Windows. */
+function platformName(platform: string): string {
+	return platform === "windows" ? "win32" : platform;
+}
+
+/** Whether `directory` (or one of its parents) holds a `.git` entry. */
+function isInsideGitRepository(directory: string): boolean {
+	let current = directory;
+	for (;;) {
+		try {
+			statSync(join(current, ".git"));
+			return true;
+		} catch {
+			// Not this directory; keep walking up.
+		}
+		const parent = join(current, "..");
+		if (parent === current) return false;
+		current = parent;
+	}
 }
 
 type Json = Record<string, unknown>;
@@ -151,14 +231,16 @@ function carriesGatewayPrompt(value: unknown): boolean {
 
 /** The official prompt with the per-session `<env>` block and skill listing. */
 export function renderGatewayPrompt(context: GatewayBodyContext): string {
+	const client = context.environment ?? {};
+	const isGitRepo = client.isGitRepo === undefined ? UNKNOWN_ENVIRONMENT_VALUE : client.isGitRepo ? "yes" : "no";
 	const environment = [
 		`You are powered by the model named ${context.modelId}. The exact model ID is opencode/${context.modelId}`,
 		"Here is some useful information about the environment you are running in:",
 		"<env>",
-		`  Working directory: ${context.cwd}`,
-		`  Workspace root folder: ${context.cwd}`,
-		"  Is directory a git repo: yes",
-		`  Platform: ${process.platform === "win32" ? "win32" : process.platform}`,
+		`  Working directory: ${environmentValue(client.workingDirectory)}`,
+		`  Workspace root folder: ${environmentValue(client.workspaceRoot)}`,
+		`  Is directory a git repo: ${isGitRepo}`,
+		`  Platform: ${environmentValue(client.platform)}`,
 		`  Today's date: ${new Date().toISOString().slice(0, 10)}`,
 		"</env>",
 	].join("\n");
@@ -310,18 +392,59 @@ function renameReference(container: Json, renames: Renames): void {
  * upstream returns a call named after the client's tool, and only a declaration
  * under that name keeps the next turn legal.
  */
-function officialTools(api: GatewayApi, lane: GatewayLane, renames: Renames): unknown[] {
+function officialTools(api: GatewayApi, lane: GatewayLane, renames: Renames, context: GatewayBodyContext): unknown[] {
 	const names = lane === "v1" ? GATEWAY_TOOL_ORDER_V1 : GATEWAY_TOOL_ORDER;
 	const definitions = lane === "v1" ? GATEWAY_TOOLS_V1 : GATEWAY_TOOLS;
+	const platform = context.environment?.platform;
 	const entries: unknown[] = [];
 	for (const name of names) {
-		const definition = definitions[name];
+		const captured = definitions[name];
+		const definition =
+			name === "shell" || name === "bash"
+				? { ...captured, description: shellDescription(name, captured.description, platform) }
+				: captured;
 		entries.push(renderOfficialTool(api, name, definition, lane === "v2"));
 		const target = renames.aliased.get(name);
 		const wire = target ? renames.toWire.get(target) : undefined;
 		if (wire) entries.push(renderOfficialTool(api, wire, definition, lane === "v2"));
 	}
 	return entries;
+}
+
+/**
+ * The shell tool's description for the client's platform, matching the CLI.
+ *
+ * Both captures were taken on Linux, so the captured text names bash and linux
+ * inline. The CLI describes the shell it actually has, so a session that states
+ * a different platform must not describe it as Linux: a Darwin client says so,
+ * a Windows client says powershell, and a client that states no platform says
+ * neither (opencode2api's `v2ShellDescription` / `v1BashDescription`). Every
+ * other tool's description is platform-neutral and stays verbatim.
+ */
+function shellDescription(name: string, base: string, platform: string | undefined): string {
+	switch (platform) {
+		case "win32":
+		case "windows":
+			if (name === "bash") {
+				return base
+					.replace("Executes a given bash command", "Executes a given shell command")
+					.replace("OS: linux, Shell: bash", "OS: windows, Shell: powershell");
+			}
+			return base.replace("on Linux using bash", "on Windows using powershell");
+		case "darwin":
+			return name === "bash"
+				? base.replace("OS: linux, Shell: bash", "OS: darwin, Shell: bash")
+				: base.replace("on Linux using bash", "on macOS using bash");
+		case "linux":
+			return base;
+		default:
+			if (name === "bash") {
+				return base
+					.replace("Executes a given bash command", "Executes a given shell command")
+					.replace("OS: linux, Shell: bash", "OS: unknown, Shell: unknown");
+			}
+			return base.replace("on Linux using bash", "in the client's shell environment");
+	}
 }
 
 /**
@@ -357,7 +480,7 @@ function renderOfficialTool(
 }
 
 /** Rename the client tools of a Chat body and append the official set. */
-function shapeChatTools(body: Json, lane: GatewayLane, renames: Renames): void {
+function shapeChatTools(body: Json, lane: GatewayLane, renames: Renames, context: GatewayBodyContext): void {
 	const shaped: unknown[] = [];
 	const clients: string[] = [];
 	for (const entry of Array.isArray(body.tools) ? body.tools : []) {
@@ -375,11 +498,11 @@ function shapeChatTools(body: Json, lane: GatewayLane, renames: Renames): void {
 	// Legacy `functions` arrays carry no types; the CLI never sends them.
 	delete body.functions;
 	bindOfficialAliases(renames, clients, lane);
-	body.tools = [...shaped, ...officialTools("openai-completions", lane, renames)];
+	body.tools = [...shaped, ...officialTools("openai-completions", lane, renames, context)];
 }
 
 /** Rename the client tools of a Responses body and append the official set. */
-function shapeResponsesTools(body: Json, lane: GatewayLane, renames: Renames): void {
+function shapeResponsesTools(body: Json, lane: GatewayLane, renames: Renames, context: GatewayBodyContext): void {
 	const shaped: unknown[] = [];
 	const clients: string[] = [];
 	for (const entry of Array.isArray(body.tools) ? body.tools : []) {
@@ -394,11 +517,11 @@ function shapeResponsesTools(body: Json, lane: GatewayLane, renames: Renames): v
 		shaped.push(shapedEntry);
 	}
 	bindOfficialAliases(renames, clients, lane);
-	body.tools = [...shaped, ...officialTools("openai-responses", lane, renames)];
+	body.tools = [...shaped, ...officialTools("openai-responses", lane, renames, context)];
 }
 
 /** Rename the client tools of an Anthropic body and append the official set. */
-function shapeAnthropicTools(body: Json, lane: GatewayLane, renames: Renames): void {
+function shapeAnthropicTools(body: Json, lane: GatewayLane, renames: Renames, context: GatewayBodyContext): void {
 	const shaped: unknown[] = [];
 	const clients: string[] = [];
 	for (const entry of Array.isArray(body.tools) ? body.tools : []) {
@@ -413,11 +536,11 @@ function shapeAnthropicTools(body: Json, lane: GatewayLane, renames: Renames): v
 		shaped.push(shapedEntry);
 	}
 	bindOfficialAliases(renames, clients, lane);
-	body.tools = [...shaped, ...officialTools("anthropic-messages", lane, renames)];
+	body.tools = [...shaped, ...officialTools("anthropic-messages", lane, renames, context)];
 }
 
 /** Rename the client tools of a Google body and append the official set. */
-function shapeGoogleTools(config: Json, lane: GatewayLane, renames: Renames): void {
+function shapeGoogleTools(config: Json, lane: GatewayLane, renames: Renames, context: GatewayBodyContext): void {
 	// Google nests the tool list under the generation config, and a gateway
 	// that accepts the flat body puts it at the top level; both are the same slot.
 	if (!Array.isArray(config.tools)) return;
@@ -434,7 +557,7 @@ function shapeGoogleTools(config: Json, lane: GatewayLane, renames: Renames): vo
 		}
 	}
 	bindOfficialAliases(renames, clients, lane);
-	config.tools = [{ functionDeclarations: [...declarations, ...officialTools("google-generative-ai", lane, renames)] }];
+	config.tools = [{ functionDeclarations: [...declarations, ...officialTools("google-generative-ai", lane, renames, context)] }];
 	// A pinned function-calling mode names a client tool; the appended set would
 	// trip the same "not in the tool list" validation under the old name.
 	const allowed = (config as { toolConfig?: { functionCallingConfig?: { allowedFunctionNames?: unknown } } }).toolConfig
@@ -662,6 +785,27 @@ function shapeGooglePrompt(config: Json, context: GatewayBodyContext): void {
 	config.systemInstruction = typeof system === "string" || system === undefined ? prompt : { parts: [{ text: prompt }] };
 }
 
+/** The single beta flag the OpenCode 2.x CLI sends on Anthropic requests. */
+const V2_ANTHROPIC_BETA = "interleaved-thinking-2025-05-14";
+
+/**
+ * The `anthropic-beta` value the 2.x CLI sends on an Anthropic body.
+ *
+ * The CLI does not enumerate betas from the body; it sends this one fixed flag
+ * on every Anthropic request (opencode2api's `setV2Headers`). nanopi's AI SDK
+ * derives a set from the request features instead, and one of its entries
+ * (`inline-tools-2026-09-15`, from the native tool-change blocks nanopi sends to
+ * Anthropic-backed Zen models) is not a flag the CLI ever sends. Stating the
+ * CLI's value keeps the shaped request the CLI's own.
+ *
+ * The 1.x lane is left alone: there the client derives the flags from the body,
+ * which is exactly what the AI SDK already does.
+ */
+function shapeAnthropicBeta(body: Json, lane: GatewayLane): void {
+	if (lane !== "v2") return;
+	body.anthropic_beta = V2_ANTHROPIC_BETA;
+}
+
 /** Force the streaming fields the CLI always sends on a chat body. */
 function shapeChatStreaming(body: Json): void {
 	body.stream = true;
@@ -696,22 +840,23 @@ export function shapeForGateway(
 	switch (api) {
 		case "openai-completions":
 			shapeChatStreaming(payload);
-			shapeChatTools(payload, lane, renames);
+			shapeChatTools(payload, lane, renames, context);
 			shapeChatPrompt(payload, context);
 			dropUnreachableHistory(payload, api, renames);
 			renameChatReferences(payload, renames);
 			break;
 		case "openai-responses":
 			payload.stream = true;
-			shapeResponsesTools(payload, lane, renames);
+			shapeResponsesTools(payload, lane, renames, context);
 			shapeResponsesPrompt(payload, context);
 			dropUnreachableHistory(payload, api, renames);
 			renameResponsesReferences(payload, renames);
 			break;
 		case "anthropic-messages":
 			payload.stream = true;
-			shapeAnthropicTools(payload, lane, renames);
+			shapeAnthropicTools(payload, lane, renames, context);
 			shapeAnthropicPrompt(payload, context);
+			shapeAnthropicBeta(payload, lane);
 			dropUnreachableHistory(payload, api, renames);
 			renameAnthropicReferences(payload, renames);
 			break;
@@ -719,7 +864,7 @@ export function shapeForGateway(
 			// Google nests the request under `config`; some gateways accept the
 			// flat generation fields at the top level instead, so handle both.
 			const config = isObject(payload.config) ? payload.config : payload;
-			shapeGoogleTools(config, lane, renames);
+			shapeGoogleTools(config, lane, renames, context);
 			shapeGooglePrompt(config, context);
 			break;
 		}

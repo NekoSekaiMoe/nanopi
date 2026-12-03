@@ -11,13 +11,18 @@ import {
 } from "../src/modules/pi-fake-opencode/src/headers.ts";
 import {
 	DEFAULT_MAX_COMPLETION_TOKENS,
+	renderGatewayPrompt,
 	SYSTEM_PROMPT_SEPARATOR,
+	sessionEnvironment,
 	shapeForGateway,
 	WIRE_TOOL_PREFIX,
 	wireToolName,
 } from "../src/modules/pi-fake-opencode/src/payload.ts";
 
-const CONTEXT = { modelId: "glm-5.3-flash-free", cwd: "/workspace" };
+const CONTEXT = {
+	modelId: "glm-5.3-flash-free",
+	environment: { workingDirectory: "/workspace", workspaceRoot: "/workspace", platform: "linux", isGitRepo: true },
+};
 const V1_CONTEXT = { ...CONTEXT, lane: "v1" as const };
 
 /** Loose shape: the body is rewritten in place, so fields come and go. */
@@ -466,6 +471,79 @@ describe("pi-fake-opencode body shaping", () => {
 		expect(official?.function.description).toContain(" ");
 		shapeForGateway(body, "openai-completions", CONTEXT);
 		expect(body.tools[0].function.description).toBe("Run\u00a0a\u00a0command\u00a0now");
+	});
+
+	// opencode2api's #190: the gateway no longer fills a client's environment from its own
+	// host. A context that names no environment must say `unknown`, not this machine's
+	// directory, platform or git status.
+	it("reports unknown environment facts when the context supplies none", () => {
+		const prompt = renderGatewayPrompt({ modelId: "glm-5.3-flash-free" });
+		expect(prompt).toContain("Working directory: unknown");
+		expect(prompt).toContain("Workspace root folder: unknown");
+		expect(prompt).toContain("Is directory a git repo: unknown");
+		expect(prompt).toContain("Platform: unknown");
+		expect(prompt).not.toContain(process.cwd());
+	});
+
+	it("reports the supplied environment, including a non-repository cwd", () => {
+		const prompt = renderGatewayPrompt({
+			modelId: "glm-5.3-flash-free",
+			environment: { workingDirectory: "/tmp/x", workspaceRoot: "/tmp/x", platform: "darwin", isGitRepo: false },
+		});
+		expect(prompt).toContain("Working directory: /tmp/x");
+		expect(prompt).toContain("Is directory a git repo: no");
+		expect(prompt).toContain("Platform: darwin");
+	});
+
+	it("fills the environment from a session", () => {
+		const environment = sessionEnvironment({ cwd: "/workspace" });
+		expect(environment.workingDirectory).toBe("/workspace");
+		expect(environment.workspaceRoot).toBe("/workspace");
+		expect(["linux", "darwin", "win32"]).toContain(environment.platform);
+		expect(typeof environment.isGitRepo).toBe("boolean");
+	});
+
+	// opencode2api's #190 also keeps the platform-dependent shell wording: both captures
+	// were taken on Linux, and the CLI describes the shell the client actually has.
+	it("describes the client's own shell in the official tool set", () => {
+		const linux = completionsBody();
+		shapeForGateway(linux, "openai-completions", CONTEXT);
+		const shell = (body: LooseBody) => body.tools.find((tool) => tool.function.name === "shell")?.function;
+		expect(shell(linux)?.description).toContain("on Linux using bash");
+
+		const unknown = completionsBody();
+		shapeForGateway(unknown, "openai-completions", { modelId: "glm-5.3-flash-free" });
+		expect(shell(unknown)?.description).toContain("in the client's shell environment");
+
+		const windows = completionsBody();
+		shapeForGateway(windows, "openai-completions", { ...CONTEXT, environment: { platform: "win32" } });
+		expect(shell(windows)?.description).toContain("on Windows using powershell");
+
+		const mac = completionsBody();
+		shapeForGateway(mac, "openai-completions", { ...CONTEXT, environment: { platform: "darwin" } });
+		expect(shell(mac)?.description).toContain("on macOS using bash");
+
+		// The 1.x capture states its OS and shell inline; it gets the same treatment.
+		const v1Linux = completionsBody();
+		shapeForGateway(v1Linux, "openai-completions", V1_CONTEXT);
+		const bash = (body: LooseBody) => body.tools.find((tool) => tool.function.name === "bash")?.function;
+		expect(bash(v1Linux)?.description).toContain("OS: linux, Shell: bash");
+
+		const v1Windows = completionsBody();
+		shapeForGateway(v1Windows, "openai-completions", { ...V1_CONTEXT, environment: { platform: "win32" } });
+		expect(bash(v1Windows)?.description).toContain("OS: windows, Shell: powershell");
+	});
+
+	// The 2.x CLI sends one fixed beta flag on Anthropic requests. nanopi's AI SDK derives
+	// a set from the request features instead, including flags the CLI never sends.
+	it("states the CLI's Anthropic beta on the 2.x lanes only", () => {
+		const v2 = anthropicBody();
+		shapeForGateway(v2, "anthropic-messages", CONTEXT);
+		expect(v2.anthropic_beta).toBe("interleaved-thinking-2025-05-14");
+
+		const v1 = anthropicBody();
+		shapeForGateway(v1, "anthropic-messages", V1_CONTEXT);
+		expect(v1.anthropic_beta).toBeUndefined();
 	});
 
 	it("rewrites client descriptions on every protocol", () => {
