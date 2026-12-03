@@ -123,7 +123,6 @@ function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
 		"kimi-coding": "KIMI_API_KEY",
 		kiro: "KIRO_API_KEY",
 		antigravity: "ANTIGRAVITY_ACCESS_TOKEN",
-		devin: "DEVIN_API_KEY",
 		meta: "META_API_KEY",
 		"cloudflare-workers-ai": "CLOUDFLARE_API_KEY",
 		"cloudflare-ai-gateway": "CLOUDFLARE_API_KEY",

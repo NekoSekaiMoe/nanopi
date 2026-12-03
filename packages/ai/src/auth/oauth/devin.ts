@@ -47,7 +47,7 @@ async function loginDevin(interaction: ProviderAuthInteraction): Promise<OAuthCr
 	const apiKey =
 		typeof body === "object" && body && "apiKey" in body ? (body as { apiKey?: unknown }).apiKey : undefined;
 	if (typeof apiKey !== "string" || !apiKey.trim()) {
-		throw new Error("WindsurfAPI did not return the gateway API key; set DEVIN_API_KEY manually");
+		throw new Error("WindsurfAPI did not return the gateway API key");
 	}
 	return {
 		type: "oauth",

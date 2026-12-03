@@ -83,40 +83,12 @@ describe("Devin provider headers", () => {
 	});
 });
 
-describe("Devin provider auth", () => {
-	// Regression test for https://cnb.cool/shinytale/agent/nanopi/-/issues/988
-	it("does not override the model baseUrl without an explicit gateway URL", async () => {
-		const { devinProvider } = await import("../src/providers/devin.ts");
-		const auth = devinProvider().auth.apiKey;
-		const resolved = await auth?.resolve({
-			ctx: { env: async (name) => (name === "DEVIN_API_KEY" ? "key" : undefined), fileExists: async () => false },
-			credential: { type: "api_key", key: "stored" },
-			signal: new AbortController().signal,
-		});
-		expect(resolved?.auth.baseUrl).toBeUndefined();
-	});
-
-	it("returns a credential or env gateway URL as auth.baseUrl", async () => {
-		const { devinProvider } = await import("../src/providers/devin.ts");
-		const auth = devinProvider().auth.apiKey;
-		const resolved = await auth?.resolve({
-			ctx: {
-				env: async (name) => (name === "DEVIN_API_KEY" ? "key" : undefined),
-				fileExists: async () => false,
-			},
-			credential: { type: "api_key", key: "stored", env: { DEVIN_BASE_URL: "https://devin.example/v1" } },
-			signal: new AbortController().signal,
-		});
-		expect(resolved?.auth.baseUrl).toBe("https://devin.example/v1");
-	});
-});
-
 describe("Devin provider OAuth", () => {
 	// Regression test for https://cnb.cool/shinytale/agent/nanopi/-/issues/988
-	it("exposes an OAuth login alongside API-key auth", async () => {
+	it("exposes only the OAuth login, without API-key auth", async () => {
 		const { devinProvider } = await import("../src/providers/devin.ts");
 		const provider = devinProvider();
-		expect(provider.auth.apiKey).toBeDefined();
+		expect(provider.auth.apiKey).toBeUndefined();
 		expect(provider.auth.oauth).toBeDefined();
 		expect(provider.auth.oauth?.loginLabel).toBe("Sign in with WindsurfAPI");
 	});
