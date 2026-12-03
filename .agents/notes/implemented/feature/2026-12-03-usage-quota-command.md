@@ -17,8 +17,15 @@ Antigravity 的 5h/weekly buckets，以及 Devin CLI 的 daily/weekly 百分比�
 
 各 provider 的取数规则：
 
-- **Grok Build / OpenAI / Anthropic**：从 `modelRegistry.getProviderAuth(provider)` 解析凭据，分别请求
-  `api.x.ai/v1/usage`、`chatgpt.com/backend-api/wham/usage`、`api.anthropic.com/api/oauth/usage`。
+- **Grok Build**：SuperGrok / X Premium 的 device OAuth token 用于 Grok Build CLI。凭据从
+  `modelRegistry.getProviderAuth("xai")` 取得，请求 `cli-chat-proxy.grok.com/v1/billing?format=credits`，
+  并带 CLI 协议头（`x-grok-client-version`、`x-grok-client-identifier`、`x-grok-client-mode`、
+  `x-xai-token-auth`、`User-Agent`）。解析 `config` 下的 `monthlyLimit` / `used` / `creditUsagePercent`
+  与 `onDemandCap` / `onDemandUsed`，重置时间取 `currentPeriod.end`；订阅档位从
+  `/v1/user?include=subscription` 读取，失败则退回 billing 的 `planName` / `subscriptionTier`。
+  `api.x.ai/v1/usage` 是 API 用量端点，不是订阅额度端点，不能用来显示 Grok Build 余额。
+- **OpenAI / Anthropic**：从 `modelRegistry.getProviderAuth(provider)` 解析凭据，分别请求
+  `chatgpt.com/backend-api/wham/usage`、`api.anthropic.com/api/oauth/usage`。
   Anthropic 只认 `sk-ant-oat` 订阅 token，API key 没有订阅额度端点。
 - **OpenCode Go**：读 `OPENCODE_GO_WORKSPACE_ID` / `OPENCODE_GO_AUTH_COOKIE`，抓取
   `opencode.ai/workspace/<id>/go` 页面里的 `rollingUsage / weeklyUsage / monthlyUsage` 数据。

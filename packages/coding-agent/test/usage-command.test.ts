@@ -49,11 +49,19 @@ describe("runUsageChecks", () => {
 		const ctx = context(
 			{ xai: "xai-token", openai: "openai-token", anthropic: "sk-ant-oat-test" },
 			{
-				"https://api.x.ai/v1/usage": {
-					rate_limit: {
-						five_hour: { used_percent: 20, reset_after_seconds: 3600 },
-						weekly: { used_percent: 40, reset_after_seconds: 86400 },
+				"https://cli-chat-proxy.grok.com/v1/billing?format=credits": {
+					config: {
+						planName: "supergrok",
+						monthlyLimit: 100,
+						used: 20,
+						onDemandCap: 50,
+						onDemandUsed: 10,
+						onDemandEnabled: true,
+						currentPeriod: { end: "2026-12-04T00:00:00Z" },
 					},
+				},
+				"https://cli-chat-proxy.grok.com/v1/user?include=subscription": {
+					subscriptionTier: "supergrok",
 				},
 				"https://chatgpt.com/backend-api/wham/usage": {
 					plan_type: "plus",
@@ -71,7 +79,9 @@ describe("runUsageChecks", () => {
 		const [grok, openai, anthropic] = await runUsageChecks(ctx);
 		strictEqual(grok.windows.length, 2);
 		strictEqual(grok.windows[0].usedPercent, 20);
-		strictEqual(grok.windows[1].resetAt, 1796342400);
+		strictEqual(grok.windows[1].usedPercent, 20);
+		strictEqual(grok.windows[0].resetAt, 1796342400);
+		strictEqual(grok.detail, "plan supergrok, on-demand enabled");
 		strictEqual(openai.windows.length, 2);
 		strictEqual(openai.detail, "plan plus");
 		strictEqual(anthropic.windows[0].resetAt, 1796259600);

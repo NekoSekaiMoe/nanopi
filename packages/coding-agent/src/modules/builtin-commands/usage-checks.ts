@@ -179,37 +179,78 @@ function nowSeconds(ctx: UsageCheckContext): number {
 	return Math.round((ctx.now?.() ?? Date.now()) / 1000);
 }
 
+const GROK_BUILD_CLIENT_VERSION = "1.0.60";
+const GROK_BUILD_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
+const GROK_BUILD_HEADERS = {
+	"x-grok-client-version": GROK_BUILD_CLIENT_VERSION,
+	"x-grok-client-identifier": "grok-shell",
+	"x-grok-client-mode": "headless",
+	"x-xai-token-auth": "xai-grok-cli",
+	"User-Agent": `grok-shell/${GROK_BUILD_CLIENT_VERSION} (linux; x86_64)`,
+};
+
+function usedPercent(value: unknown, used: unknown, cap: unknown): number | undefined {
+	const direct = finiteNumber(value);
+	if (direct !== undefined) return direct;
+	const consumed = finiteNumber(used);
+	const limit = finiteNumber(cap);
+	return consumed !== undefined && limit && limit > 0 ? (consumed / limit) * 100 : undefined;
+}
+
 async function checkGrokBuild(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 	const base = { provider: "grok-build", label: "Grok Build" };
 	const auth = await resolvedAuth(ctx.modelRegistry, "xai");
 	const token = bearerToken(auth);
 	if (!token) return unavailable(base.provider, base.label, "not configured");
 	try {
-		const data = json(
-			await fetchJson(
-				"https://api.x.ai/v1/usage",
+		const [billing, user] = await Promise.all([
+			fetchJson(
+				`${GROK_BUILD_BASE_URL}/billing?format=credits`,
 				{
-					headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+					headers: { Authorization: `Bearer ${token}`, ...GROK_BUILD_HEADERS },
 				},
 				ctx,
 			),
-		);
-		const rate = json(data?.rate_limit) ?? data;
-		const now = nowSeconds(ctx);
+			fetchJson(
+				`${GROK_BUILD_BASE_URL}/user?include=subscription`,
+				{
+					headers: { Authorization: `Bearer ${token}`, ...GROK_BUILD_HEADERS },
+				},
+				ctx,
+			).catch(() => undefined),
+		]);
+		const config = json(billing)?.config;
+		const source = json(config) ?? json(billing);
+		if (!source) throw new Error("billing response is not an object");
+		const period = json(source.currentPeriod);
+		const resetAt = parseResetAt(period?.end);
 		const windows: UsageWindow[] = [];
-		for (const [label, entry] of [
-			["5h", rate?.five_hour],
-			["week", rate?.weekly],
-		] as const) {
-			const value = json(entry);
-			if (!value) continue;
-			const used = finiteNumber(value.used_percent) ?? finiteNumber(value.utilization);
-			const reset = resetAfter(value.reset_after_seconds, now) ?? parseResetAt(value.reset_at ?? value.resets_at);
-			if (used !== undefined || reset !== undefined) windows.push(fromUsed(label, used, reset));
+		const monthlyUsed = usedPercent(
+			source.creditUsagePercent,
+			finiteNumber(source.used) ?? finiteNumber(source.totalUsed) ?? finiteNumber(source.includedUsed),
+			source.monthlyLimit,
+		);
+		if (monthlyUsed !== undefined || resetAt !== undefined) {
+			windows.push(fromUsed("month", monthlyUsed, resetAt));
 		}
-		return windows.length > 0
-			? { ...base, windows }
-			: unavailable(base.provider, base.label, "quota endpoint returned no usage windows");
+		const onDemandUsed = usedPercent(undefined, source.onDemandUsed, source.onDemandCap);
+		if (onDemandUsed !== undefined) {
+			windows.push(fromUsed("on-demand", onDemandUsed, resetAt));
+		}
+		if (windows.length === 0) {
+			return unavailable(base.provider, base.label, "billing endpoint returned no usage windows");
+		}
+		const root = json(billing);
+		const tier =
+			text(json(user)?.subscriptionTier) ??
+			text(json(json(user)?.user)?.subscriptionTier) ??
+			text(source.planName) ??
+			text(source.subscriptionTier) ??
+			text(root?.planName) ??
+			text(root?.subscriptionTier);
+		const onDemand = source.onDemandEnabled === true ? "on-demand enabled" : undefined;
+		const detail = [tier && `plan ${tier}`, onDemand].filter(Boolean).join(", ") || undefined;
+		return { ...base, windows, detail };
 	} catch (error) {
 		return unavailable(base.provider, base.label, errorMessage(error));
 	}
