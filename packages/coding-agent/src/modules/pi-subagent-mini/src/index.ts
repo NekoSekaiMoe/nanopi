@@ -12,10 +12,11 @@ import { observeSubagentProgress, type SubagentProgress } from "./progress.ts";
 /**
  * pi-subagent-mini — one tool, five actions.
  *
- * Children run `nanopi --output json -p` with their own session file, so a child is
- * resumable: `action: "continue"` runs another turn on the same transcript instead
- * of briefing a fresh agent from scratch. The final output of each round comes back
- * as a custom message that starts a turn only when nobody else is running.
+ * Children run `nanopi --output json -p --no-session` unless a concrete child
+ * session id exists to resume, so a single-shot child never writes its brief to
+ * ~/.nanopi/agent/sessions. `action: "continue"` resumes only a job that owns a
+ * real session id. The final output of each round comes back as a custom message
+ * that starts a turn only when nobody else is running.
  *
  * Children see this build's compiled-in modules minus the interactive-only ones
  * (`CHILD_MODULE_SKIP`). The flag below keeps that choice in one place so a new
@@ -380,15 +381,16 @@ function archive(job: Job, scope: string): RestoredJob {
 }
 
 /**
- * Session flags for a subagent child. A child inherits the parent's persistence
- * policy: an ephemeral parent (RPC/JSON/NPC --no-session) must not have its
- * children drop orphan transcripts into ~/.nanopi/agent/sessions, and a
- * persisted parent gives each child its own resumable file. `continue` is only
- * possible in the latter case, since it needs the child's transcript on disk.
+ * Session flags for a subagent child. The child is single-shot (`-p`): its
+ * transcript is only worth persisting when a caller has a concrete session id
+ * to resume. With no id, the child runs `--no-session` so its brief (the task
+ * goal) never lands in ~/.nanopi/agent/sessions — that write happened on every
+ * exit, including failures, and the file was orphaned because no id was ever
+ * captured back for `continue`. Parent persistence is not the signal: a
+ * persisted parent does not make an unresumable child transcript useful.
  */
-export function childSessionArgs(parentPersisted: boolean, sessionId?: string): string[] {
-	if (!parentPersisted) return ["--no-session"];
-	return sessionId ? ["--session", sessionId] : [];
+export function childSessionArgs(sessionId?: string): string[] {
+	return sessionId ? ["--session", sessionId] : ["--no-session"];
 }
 
 /** The child's cwd: the job's worktree, else the directory it was spawned from. */
@@ -738,7 +740,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		const child = ctx.resolveHostEntry();
 		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
 		if (job.mcpOnlyPrompt) args.push("--mcp-only-prompt", "--no-context-files");
-		args.push(...childSessionArgs(Boolean(ctx.sessionManager.getSessionFile()), job.sessionId));
+		args.push(...childSessionArgs(job.sessionId));
 		args.push("-t", job.tools);
 		if (job.model) args.push("--model", job.model); // no -m short flag exists
 		// Pin the child's module set explicitly instead of relying on discovery:
