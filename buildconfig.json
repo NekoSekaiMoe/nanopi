@@ -145,6 +145,9 @@
 		"oauth/antigravity": {
 			"description": "Google Antigravity OAuth login flow"
 		},
+		"oauth/devin": {
+			"description": "Devin / WindsurfAPI operator OAuth login flow"
+		},
 		"oauth/github-copilot": {
 			"description": "GitHub Copilot OAuth login flow"
 		},

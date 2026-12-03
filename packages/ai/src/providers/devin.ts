@@ -1,5 +1,6 @@
 import { openAICompletionsApi } from "../api/openai-completions.lazy.ts";
-import { envApiKeyAuth } from "../auth/helpers.ts";
+import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.ts";
+import { loadDevinOAuth } from "../auth/oauth/load.ts";
 import { createProvider, type Provider } from "../models.ts";
 import { DEVIN_MODELS } from "./devin.models.ts";
 import { withDevinHeaders } from "./devin-headers.ts";
@@ -45,6 +46,11 @@ export function devinProvider(): Provider<"openai-completions"> {
 					return baseUrl ? { ...resolved, auth: { ...resolved.auth, baseUrl } } : resolved;
 				},
 			},
+			oauth: lazyOAuth({
+				name: "Devin (WindsurfAPI) OAuth",
+				loginLabel: "Sign in with WindsurfAPI",
+				load: loadDevinOAuth,
+			}),
 		},
 		models: Object.values(DEVIN_MODELS),
 		api: { "openai-completions": withDevinHeaders(openAICompletionsApi()) },

@@ -27,7 +27,10 @@ Anthropic / Gemini 兼容端点，调用方拿网关自己的 `API_KEY` 走 `Aut
 
 **登录凭据是网关 API key，不是会话 token。** `devinProvider.auth.apiKey` 基于 `envApiKeyAuth`
 读取 `DEVIN_API_KEY` / `WINDSURFAPI_API_KEY`，`login` 交互式收 key 和网关地址，把地址存进
-credential 的 `env.DEVIN_BASE_URL`。`resolve` 只在有显式 `DEVIN_BASE_URL`（credential env 或环境）时把它作为
+credential 的 `env.DEVIN_BASE_URL`。`auth.oauth` 提供 `Sign in with WindsurfAPI`：`auth login --provider devin`
+打开 WindsurfAPI dashboard，上游 Google/GitHub 登录由 dashboard 自己完成；用户填 dashboard password，
+flow 以 `PUT /dashboard/api/settings/credentials`（空 body）验证 operator 身份并从响应读取生效的网关 key，
+存成 OAuth credential，同时记下 `DEVIN_BASE_URL`。`resolve` 只在有显式 `DEVIN_BASE_URL`（credential env 或环境）时把它作为
 `AuthResult.auth.baseUrl` 返回——`Models.applyAuth` 只认 `auth.baseUrl`（`models.ts` 的
 `requestModel` 构造），且不设时保留模型自己的 baseUrl，这样 models.json 配的 endpoint
 不会被无条件覆盖。会话 token 由网关自己的 `/auth/login` 或 Dashboard 入池，nanopi 不碰。
@@ -47,12 +50,11 @@ credential 的 `env.DEVIN_BASE_URL`。`resolve` 只在有显式 `DEVIN_BASE_URL`
 
 ## Alternatives considered
 
-### 在 nanopi 里实现 Devin Auth1 登录拿会话 token
-
-最强理由：issue 字面说"Devin API 登录"，直接拿 token 看起来最贴近上游 WindsurfAPI 的账号池。
-否决理由：WindsurfAPI 已经把 Auth1/Firebase/PostAuth 那条链封装在网关里，nanopi 再做一遍等于
-维护两套登录算法和一份会话 token 存储；而 nanopi 调网关要的是网关的 `API_KEY`，会话 token 连
-Bearer 校验都过不了。把"登录"定位成配置网关 API key，边界清楚。
+### 把 OAuth 实现成上游 Devin Auth1 / Firebase 登录
+最强理由：issue 说"Devin API 登录"，看起来应该由 nanopi 自己完成 Google/GitHub OAuth 并把会话 token 入池。
+否决理由：WindsurfAPI 已经把这条链封装在 dashboard 里，而且对外端点只认网关自身的 `API_KEY`；上游会话 token
+连 Bearer 校验都过不了。让 dashboard 做上游 OAuth，nanopi 只保存/校验网关 key，避免维护第二套登录算法。
+OAuth credential 仍只是网关 key 的存储形状，`refresh` 返回原值，不产生新的上游 token。
 
 ### 不建内置 provider，让用户写 models.json
 
@@ -75,3 +77,5 @@ OpenCode / Antigravity / Kiro 这类网关 provider 的既有做法。
   `provider.stream` 也有这个头。
 - 新增 `DEVIN_API_KEY` / `WINDSURFAPI_API_KEY` / `DEVIN_BASE_URL` 三个 env 入口，环境变量
   表（`env-api-keys.ts`）随之更新。
+- OAuth flow 注册在 `scripts/oauth-flows.mjs`、`load.ts`、`bundled-oauth.ts` 和
+  `buildconfig.json`。`base` flavor 默认不含 OAuth flow，只能用 env / API key 登录。
