@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import {
+	assertConnectRequestFrame,
 	bytesField,
 	decodeProto,
 	doubleField,
@@ -23,6 +24,7 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { calculateCost } from "../utils/cost.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
@@ -97,6 +99,7 @@ function encodeRequest(
 				chatMessage(4, [
 					bytesField(3, contentText(message.content) || "[tool result]"),
 					bytesField(7, message.toolCallId),
+					...(message.isError ? [uintField(9, 1)] : []),
 					...imageFields(message.content),
 				]),
 			);
@@ -185,6 +188,7 @@ async function consume(
 	model: DevinModel,
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
+	signal: AbortSignal,
 ): Promise<"stop" | "length" | "toolUse"> {
 	const decoder = { text: new StringDecoder("utf8"), thinking: new StringDecoder("utf8") };
 	let block: TextContent | ThinkingContent | undefined;
@@ -213,8 +217,13 @@ async function consume(
 		else block.thinking += delta;
 		stream.push({ type: `${type}_delta`, contentIndex: output.content.length - 1, delta, partial: output });
 	};
+	const finalizeUsage = () => {
+		const usage = output.usage;
+		usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+		calculateCost(model, usage);
+	};
 	stream.push({ type: "start", partial: output });
-	for await (const { payload, end } of readConnectFrames(body)) {
+	for await (const { payload, end } of readConnectFrames(body, signal)) {
 		if (end) {
 			checkTrailer(payload);
 			break;
@@ -260,6 +269,7 @@ async function consume(
 			}
 			const responseModel = usage.get(9)?.at(-1);
 			if (Buffer.isBuffer(responseModel)) output.responseModel = responseModel.toString("utf8");
+			finalizeUsage();
 		}
 	}
 	append("thinking", decoder.thinking.end());
@@ -269,9 +279,7 @@ async function consume(
 	output.rawStopReason = String(finish);
 	if (finish === 11) throw new Error("Devin Connect filtered the response");
 	if (finish === 13) throw new Error("Devin Connect returned a failed response");
-	const usage = output.usage;
-	usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-	calculateCost(model, usage);
+	finalizeUsage();
 	if (finish === 1 || finish === 3 || finish === 5 || finish === 9) return "length";
 	if (finish === 10 && !calls.size) throw new Error("Devin Connect response is missing its tool call");
 	for (const { id, name, args } of calls.values()) {
@@ -320,13 +328,18 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 			deadline = AbortSignal.timeout(options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS);
 			const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
 			let body = encodeRequest(model, context, token, options);
-			const replacement = await options.onPayload?.(body, model);
-			if (replacement !== undefined) {
-				if (!(replacement instanceof Uint8Array)) {
-					throw new Error("Devin Connect payload replacement must be a Uint8Array");
+			if (options.onPayload) {
+				signal.throwIfAborted();
+				const replacement = await raceWithAbortSignal(Promise.resolve(options.onPayload(body, model)), signal);
+				if (replacement !== undefined) {
+					if (!(replacement instanceof Uint8Array)) {
+						throw new Error("Devin Connect payload replacement must be a Uint8Array");
+					}
+					body = Buffer.from(replacement);
+					assertConnectRequestFrame(body);
 				}
-				body = Buffer.from(replacement);
 			}
+			if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
 			const headers = connectHeaders(model, token, options);
 			try {
 				response = await (options.fetch ?? fetch)(DEVIN_CONNECT_URL, {
@@ -341,19 +354,23 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 			}
 			const summary = { status: response.status, headers: Object.fromEntries(response.headers) };
 			if (!response.ok) {
-				await options.onErrorResponse?.(summary, model);
+				if (options.onErrorResponse) {
+					await raceWithAbortSignal(Promise.resolve(options.onErrorResponse(summary, model)), signal);
+				}
 				throw new Error(
 					`Devin Connect request failed (HTTP ${response.status})${response.status === 401 ? `. ${SIGN_IN}` : ""}`,
 				);
 			}
-			await options.onResponse?.(summary, model);
+			if (options.onResponse) {
+				await raceWithAbortSignal(Promise.resolve(options.onResponse(summary, model)), signal);
+			}
 			if (
 				!response.body ||
 				response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/connect+proto"
 			) {
 				throw new Error("Devin Connect did not return a protobuf stream");
 			}
-			output.stopReason = await consume(response.body, model, output, stream);
+			output.stopReason = await consume(response.body, model, output, stream, signal);
 			signal.throwIfAborted();
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 		} catch (error) {

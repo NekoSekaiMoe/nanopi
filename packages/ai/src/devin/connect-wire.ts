@@ -1,4 +1,5 @@
 import { gunzipSync } from "node:zlib";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 
 const HEADER_BYTES = 5;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
@@ -39,6 +40,14 @@ export function encodeConnectRequest(payload: Buffer): Buffer<ArrayBuffer> {
 	const header = Buffer.alloc(HEADER_BYTES);
 	header.writeUInt32BE(payload.length, 1);
 	return Buffer.concat([header, payload]);
+}
+
+/** Validate the single envelope a hook may substitute for the generated request. */
+export function assertConnectRequestFrame(frame: Buffer): void {
+	if (frame.length < HEADER_BYTES) throw new Error("Invalid Devin Connect request frame");
+	const length = frame.readUInt32BE(1);
+	if (length > MAX_FRAME_BYTES) throw new Error("Devin Connect request is too large");
+	if (length !== frame.length - HEADER_BYTES) throw new Error("Invalid Devin Connect request frame");
 }
 
 type ProtoValue = bigint | Buffer;
@@ -83,7 +92,10 @@ export function decodeProto(bytes: Buffer): Map<number, ProtoValue[]> {
 }
 
 /** Connect envelopes can straddle any HTTP chunk boundary. Check lengths before allocating. */
-export async function* readConnectFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<{
+export async function* readConnectFrames(
+	body: ReadableStream<Uint8Array>,
+	signal?: AbortSignal,
+): AsyncGenerator<{
 	payload: Buffer;
 	end: boolean;
 }> {
@@ -95,7 +107,7 @@ export async function* readConnectFrames(body: ReadableStream<Uint8Array>): Asyn
 	let total = 0;
 	try {
 		for (;;) {
-			const { value, done } = await reader.read();
+			const { value, done } = signal ? await raceWithAbortSignal(reader.read(), signal) : await reader.read();
 			if (done) break;
 			let offset = 0;
 			while (offset < value.length) {

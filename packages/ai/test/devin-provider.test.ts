@@ -138,8 +138,16 @@ describe("Devin provider", () => {
 		expect(provider.auth.apiKey).toBeUndefined();
 		expect(provider.auth.oauth?.loginLabel).toBe("Sign in with Devin");
 		const login = models.login("devin", "oauth", interaction);
-		void login.catch(() => undefined);
-		const url = await authorize;
+		const loginFailure = login.then(
+			() => {
+				throw new Error("Devin login completed before the auth URL");
+			},
+			(error: unknown) => {
+				throw error;
+			},
+		);
+		void loginFailure.catch(() => undefined);
+		const url = await Promise.race([authorize, loginFailure]);
 		expect(`${url.origin}${url.pathname}`).toBe("https://app.devin.ai/auth/cli/continue");
 		expect(url.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/callback$/);
 		expect(url.searchParams.get("code_challenge_method")).toBe("S256");
@@ -312,7 +320,7 @@ describe("Devin CLI Connect transport", () => {
 					toolCallId: "prior",
 					toolName: "read",
 					content: [{ type: "text", text: "content" }],
-					isError: false,
+					isError: true,
 					timestamp: 3,
 				},
 			],
@@ -334,6 +342,7 @@ describe("Devin CLI Connect transport", () => {
 		expect(submessage(proto, 10).get(2)).toEqual([Buffer.from("Read a file")]);
 		expect(submessage(submessage(proto, 3, 1), 6).get(1)).toEqual([Buffer.from("prior")]);
 		expect(submessage(proto, 3, 2).get(7)).toEqual([Buffer.from("prior")]);
+		expect(submessage(proto, 3, 2).get(9)).toEqual([1n]);
 	});
 
 	it("never sends credentials to a different destination or uses a gateway key", async () => {
@@ -458,5 +467,122 @@ describe("Devin CLI Connect transport", () => {
 			stopReason: "error",
 			errorMessage: "Invalid Devin Connect frame header",
 		});
+	});
+
+	it("finalizes usage before publishing an error end frame", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(
+				frame(0, bytesField(3, "partial"), messageField(7, [uintField(2, 10), uintField(3, 5)]), uintField(5, 2)),
+				frame(2, Buffer.from(JSON.stringify({ error: { code: "unavailable" } }))),
+			),
+		);
+		expect(await streamSimple(sweModel(), context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Devin Connect is temporarily unavailable",
+			usage: { input: 10, output: 5, totalTokens: 15 },
+		});
+	});
+
+	it("stops waiting for onPayload when the request is aborted", async () => {
+		const controller = new AbortController();
+		const fetch = vi.fn<typeof nativeFetch>(async () => reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), end));
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, {
+				apiKey: token,
+				fetch,
+				signal: controller.signal,
+				onPayload: () => {
+					setTimeout(() => controller.abort(), 10);
+					return new Promise<undefined>(() => undefined);
+				},
+			}).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({ stopReason: "aborted", errorMessage: "Request aborted" });
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("stops waiting for onResponse when the request is aborted", async () => {
+		const controller = new AbortController();
+		const fetch = vi.fn<typeof nativeFetch>(async () => reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), end));
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, {
+				apiKey: token,
+				fetch,
+				signal: controller.signal,
+				onResponse: () => {
+					setTimeout(() => controller.abort(), 10);
+					return new Promise<void>(() => undefined);
+				},
+			}).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({ stopReason: "aborted", errorMessage: "Request aborted" });
+	});
+
+	it("validates the envelope of an onPayload replacement", async () => {
+		const model = sweModel();
+		const fetch = vi.fn<typeof nativeFetch>();
+		const oversized = Buffer.alloc(5);
+		oversized.writeUInt32BE(16 * 1024 * 1024 + 1, 1);
+		expect(
+			await streamSimple(model, context, { apiKey: token, fetch, onPayload: () => oversized }).result(),
+		).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Devin Connect request is too large",
+		});
+		const mismatched = Buffer.alloc(6);
+		mismatched.writeUInt32BE(2, 1);
+		expect(
+			await streamSimple(model, context, { apiKey: token, fetch, onPayload: () => mismatched }).result(),
+		).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Invalid Devin Connect request frame",
+		});
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("rechecks the session after an async onPayload", async () => {
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const expiring = `devin-session-token$${jwt({ sub: "test-account", exp: Math.floor(now / 1000) + 60 })}`;
+			const fetch = vi.fn<typeof nativeFetch>();
+			expect(
+				await streamSimple(sweModel(), context, {
+					apiKey: expiring,
+					fetch,
+					onPayload: () => {
+						clock.mockReturnValue(now + 120_000);
+						return undefined;
+					},
+				}).result(),
+			).toMatchObject({
+				stopReason: "error",
+				errorMessage: expect.stringContaining("expired"),
+			});
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("stops reading when the signal aborts a stalled body", async () => {
+		const controller = new AbortController();
+		const body = new ReadableStream<Uint8Array>({
+			start() {
+				setTimeout(() => controller.abort(), 10);
+			},
+		});
+		const response = new Response(body, { headers: { "content-type": "application/connect+proto" } });
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, {
+				apiKey: token,
+				fetch: async () => response,
+				signal: controller.signal,
+			}).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({ stopReason: "aborted", errorMessage: "Request aborted" });
 	});
 });

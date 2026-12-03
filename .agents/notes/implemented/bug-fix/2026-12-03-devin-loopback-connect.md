@@ -16,6 +16,10 @@ Ref: shinytale/agent/nanopi#988
 
 授权参考 [WindsurfAPI 的本机浏览器登录](https://github.com/dwgx/WindsurfAPI/blob/v4.0.2/src/dashboard/devin-browser-login.js)，请求参考 [Connect 适配器](https://github.com/dwgx/WindsurfAPI/blob/v4.0.2/src/devin-connect.js)。不把官网授权入口等同于公开第三方模型 API；上游仍决定回调、凭据和模型是否获准。网关旧方案见 [WindsurfAPI provider](../feature/2026-12-03-devin-windsurfapi-provider.md)。
 
+## Wire 校验
+
+成功结束帧必须省略 `error`；字段存在但不是合法错误对象时按非法帧拒绝。`onPayload` 在发送前收到已编码的 Connect 帧，替换值只能是 `Uint8Array`，并与生成请求共用单帧 16 MiB 上限；它和 `onResponse`/`onErrorResponse` 的等待都受请求信号约束。用量分项一到就同步汇总与计价，失败结束帧也保留 `totalTokens` 和费用。工具结果按 schema 写入 `tool_result_is_error`（字段 9）。读取循环用请求信号中断挂起的 `read()`，自定义 `fetch` 不响应取消时不会永久等待。
+
 ## Alternatives considered
 
 - **改网页登录但保留网关调用**：可以复用网关的协议转换和账号池；但 Devin 会话令牌不是网关 `API_KEY`，模型调用仍要求另一实例和凭据。
@@ -24,4 +28,4 @@ Ref: shinytale/agent/nanopi#988
 ## Consequences
 
 - 模型和登录不依赖 WindsurfAPI 或官方 CLI 进程。浏览器需要能访问 nanopi 的本机回调；旧网关凭据或过期的 Devin 会话需要重新登录。
-- `packages/ai/test/devin-provider.test.ts` 用真实 loopback 和模拟上游验证登录、凭据存储、CLI 请求头、SWE selector、流解析和工具结果。未用真实 Devin 账号验证端到端。
+- `packages/ai/test/devin-provider.test.ts` 用真实 loopback 和模拟上游验证登录、凭据存储、CLI 请求头、SWE selector、流解析、工具结果与错误标志、结束帧校验、`onPayload` 替换和取消、请求帧大小以及失败结束帧的用量汇总。未用真实 Devin 账号验证端到端。
