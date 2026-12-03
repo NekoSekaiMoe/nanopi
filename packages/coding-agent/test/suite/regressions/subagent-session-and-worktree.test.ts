@@ -390,17 +390,19 @@ describe("subagent worktree merge self-check", () => {
 	});
 });
 
-describe("subagent child session inheritance (#953)", () => {
-	it("keeps an ephemeral parent's children off disk", () => {
-		// An NPC / RPC / JSON parent runs with --no-session. Its children must not
-		// leave orphan transcripts in ~/.nanopi/agent/sessions, and no --session
-		// flag may point them at a file the ephemeral parent never created.
-		expect(childSessionArgs(false)).toEqual(["--no-session"]);
-		expect(childSessionArgs(false, "sa-child-id")).toEqual(["--no-session"]);
+describe("subagent child session policy (#953, #993)", () => {
+	it("never persists a child's brief without a session id to resume", () => {
+		// #993: in an interactive (persisted) pi session the child used to launch
+		// with no session flag, so nanopi created a file on disk and wrote the
+		// task goal into it on every exit — success, failure, timeout or kill.
+		// No id was captured back, so the file was an orphan that `continue`
+		// could never reach. Both parents must keep the child off disk.
+		expect(childSessionArgs()).toEqual(["--no-session"]);
 	});
 
-	it("gives a persisted parent's child its own resumable session", () => {
-		expect(childSessionArgs(true)).toEqual([]);
-		expect(childSessionArgs(true, "sa-child-id")).toEqual(["--session", "sa-child-id"]);
+	it("resumes an explicitly identified child session", () => {
+		// The persisted path is only for a job that already owns a real child
+		// session id; it must not also carry --no-session (the CLI rejects it).
+		expect(childSessionArgs("sa-child-id")).toEqual(["--session", "sa-child-id"]);
 	});
 });

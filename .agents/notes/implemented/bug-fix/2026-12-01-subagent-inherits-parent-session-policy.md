@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/agent/nanopi#953
 
+Superseded in part by [a subagent child never persists its brief](2026-12-03-subagent-child-never-persists-brief.md): the persisted-parent branch no longer creates a child transcript.
+
 ## Problem
 
 `pi-subagent-mini` launched every nanopi child with `--output json -p` and no

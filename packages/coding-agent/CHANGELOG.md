@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- Subagent children no longer write their task brief into `~/.nanopi/agent/sessions` on every exit. A nanopi child runs with `--no-session` unless it owns a concrete session id to resume, so neither a persisted nor an ephemeral parent leaves an orphan transcript behind (issue [#993](https://cnb.cool/shinytale/agent/nanopi/-/issues/993))
 - `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
 - Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))
 - Alt+Enter follow-up now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
