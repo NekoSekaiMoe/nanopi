@@ -345,6 +345,51 @@ function antigravityThinkingLevelMap(
 }
 
 /**
+ * Devin is not a models.dev provider. These are the selectors a
+ * WindsurfAPI-compatible gateway accepts at /v1/chat/completions, taken from
+ * its shipped catalog snapshot. A gateway only serves the selectors its live
+ * account catalog enables, so nanopi advertises the common aliases and lets
+ * the gateway reject the rest instead of pretending they are available.
+ */
+function devinModels(): Model<"openai-completions">[] {
+	const cost: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const baseUrl = "http://127.0.0.1:3003/v1";
+	const entries: readonly {
+		id: string;
+		name: string;
+		contextWindow: number;
+		maxTokens: number;
+		reasoning?: boolean;
+		input?: ("text" | "image")[];
+	}[] = [
+		{ id: "swe-2", name: "SWE-2 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "swe-2-flash", name: "SWE-2 Flash (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "swe-1.7", name: "SWE-1.7 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "swe-1.6", name: "SWE-1.6 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "claude-opus-5", name: "Claude Opus 5 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true, input: ["text", "image"] },
+		{ id: "claude-opus-4.6", name: "Claude Opus 4.6 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true, input: ["text", "image"] },
+		{ id: "claude-sonnet-5", name: "Claude Sonnet 5 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true, input: ["text", "image"] },
+		{ id: "claude-sonnet-4.6", name: "Claude Sonnet 4.6 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true, input: ["text", "image"] },
+		{ id: "gpt-6-luna", name: "GPT-6 Luna (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "gpt-5.6-luna", name: "GPT-5.6 Luna (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "gemini-4-neon", name: "Gemini 4 Neon (Devin)", contextWindow: 512000, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
+		{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash (Devin)", contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
+		{ id: "kimi-k3", name: "Kimi K3 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "glm-5.2", name: "GLM-5.2 (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+		{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro (Devin)", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+	];
+	return entries.map((entry) => ({
+		...entry,
+		api: "openai-completions" as const,
+		provider: "devin",
+		baseUrl,
+		reasoning: entry.reasoning === true,
+		input: entry.input ?? ["text"],
+		cost,
+	}));
+}
+
+/**
  * Kiro is not a models.dev provider. The catalog is the model list the Kiro
  * backend serves to its own client, kept in sync by hand; ids and limits are
  * the ones Kiro's account-independent `/ListAvailableModels` answer advertises.
@@ -4243,6 +4288,8 @@ async function generateModels() {
 	allModels.push(...antigravityModels());
 
 	allModels.push(...kiroModels());
+
+	allModels.push(...devinModels());
 
 	// Add "auto" alias for openrouter/auto
 	if (!allModels.some(m => m.provider === "openrouter" && m.id === "auto")) {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a `devin` provider that talks to a WindsurfAPI-compatible gateway over OpenAI-compatible chat completions. It reads the gateway key from `DEVIN_API_KEY` / `WINDSURFAPI_API_KEY`, defaults to `http://127.0.0.1:3003/v1`, accepts `DEVIN_BASE_URL` (or a login-stored gateway URL) for remote gateways, and forwards the session id as `x-session-id` for sticky routing. The catalog covers the gateway's common model selectors (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
+
 ### Changed
 
 - Subscription OAuth logins (Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, Sign in with ChatGPT) now complete through the local OAuth callback only: the manual "paste the redirect URL here" step is removed. After authorization succeeds in the browser, nanopi exchanges the code, saves the credential, and reports the login as complete without asking for further input. Anthropic copy-code login is unchanged (issue [#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))

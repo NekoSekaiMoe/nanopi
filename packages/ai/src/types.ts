@@ -80,6 +80,7 @@ export type KnownProvider =
 	| "amazon-bedrock"
 	| "antigravity"
 	| "anthropic"
+	| "devin"
 	| "google"
 	| "google-vertex"
 	| "openai"
