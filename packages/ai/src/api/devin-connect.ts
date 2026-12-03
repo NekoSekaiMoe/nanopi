@@ -151,15 +151,22 @@ function connectHeaders(model: DevinModel, token: string, options: StreamOptions
 }
 
 function checkTrailer(payload: Buffer): void {
-	let trailer: { error?: { code?: unknown } };
+	let trailer: Record<string, unknown>;
 	try {
 		trailer = JSON.parse(payload.toString("utf8"));
 		if (!trailer || typeof trailer !== "object" || Array.isArray(trailer)) throw new Error();
 	} catch {
 		throw new Error("Invalid Devin Connect end frame");
 	}
-	if (!trailer.error) return;
-	switch (trailer.error.code) {
+	// Connect defines success as an end frame that omits `error`; `{"error": null}` is invalid.
+	if (!Object.hasOwn(trailer, "error")) return;
+	const error = trailer.error;
+	if (typeof error !== "object" || error === null || Array.isArray(error)) {
+		throw new Error("Invalid Devin Connect end frame");
+	}
+	const code = (error as { code?: unknown }).code;
+	if (typeof code !== "string") throw new Error("Invalid Devin Connect end frame");
+	switch (code) {
 		case "unauthenticated":
 			throw new Error(`Devin Connect could not authenticate the session. ${SIGN_IN}`);
 		case "permission_denied":
@@ -312,7 +319,14 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 			if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
 			deadline = AbortSignal.timeout(options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS);
 			const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-			const body = encodeRequest(model, context, token, options);
+			let body = encodeRequest(model, context, token, options);
+			const replacement = await options.onPayload?.(body, model);
+			if (replacement !== undefined) {
+				if (!(replacement instanceof Uint8Array)) {
+					throw new Error("Devin Connect payload replacement must be a Uint8Array");
+				}
+				body = Buffer.from(replacement);
+			}
 			const headers = connectHeaders(model, token, options);
 			try {
 				response = await (options.fetch ?? fetch)(DEVIN_CONNECT_URL, {
@@ -335,7 +349,7 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 			await options.onResponse?.(summary, model);
 			if (
 				!response.body ||
-				response.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "application/connect+proto"
+				response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/connect+proto"
 			) {
 				throw new Error("Devin Connect did not return a protobuf stream");
 			}
@@ -354,7 +368,8 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 							: "Devin Connect failed";
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 		} finally {
-			await response?.body?.cancel().catch(() => undefined);
+			// A body whose cancel never settles must not keep the terminal event from firing.
+			void response?.body?.cancel().catch(() => undefined);
 			stream.end(output);
 		}
 	})();

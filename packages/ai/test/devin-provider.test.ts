@@ -71,6 +71,31 @@ function reply(...frames: Buffer[]) {
 }
 const end = frame(2, Buffer.from("{}"));
 
+/** A response body that yields chunks but never closes, and whose cancel never settles. */
+function hangingBody(...chunks: Buffer[]): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			for (const chunk of chunks) controller.enqueue(chunk);
+		},
+		cancel() {
+			return new Promise<void>(() => undefined);
+		},
+	});
+}
+
+/** Fail instead of hanging the suite if a regression waits on a never-settling cancel. */
+async function settleBeforeTimeout<T>(promise: Promise<T>): Promise<T | "timeout"> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), 500);
+	});
+	try {
+		return await Promise.race([promise, timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function submessage(fields: ReturnType<typeof decodeProto>, tag: number, index = 0) {
 	const field = fields.get(tag)?.[index];
 	if (!Buffer.isBuffer(field)) throw new Error(`Expected protobuf submessage ${tag}`);
@@ -343,6 +368,95 @@ describe("Devin CLI Connect transport", () => {
 		expect(await streamSimple(model, context, { apiKey: token, fetch }).result()).toMatchObject({
 			stopReason: "error",
 			errorMessage: "Devin Connect denied access to this model or request",
+		});
+	});
+
+	it("passes the encoded request through onPayload and sends a validated replacement", async () => {
+		const model = sweModel();
+		const replacement = frame(0, bytesField(21, "replacement"));
+		const fetch = vi.fn<typeof nativeFetch>(async () => reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), end));
+		const seen: unknown[] = [];
+		const result = await streamSimple(model, context, {
+			apiKey: token,
+			fetch,
+			onPayload: async (payload) => {
+				seen.push(payload);
+				return replacement;
+			},
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(seen).toHaveLength(1);
+		expect(Buffer.isBuffer(seen[0])).toBe(true);
+		expect(fetch.mock.calls[0]?.[1]?.body).toEqual(replacement);
+		const invalid = await streamSimple(model, context, {
+			apiKey: token,
+			fetch,
+			onPayload: () => ({}),
+		}).result();
+		expect(invalid).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Devin Connect payload replacement must be a Uint8Array",
+		});
+	});
+
+	it("accepts a case-insensitive Connect media type", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async () => {
+			const response = reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), end);
+			response.headers.set("content-type", "Application/Connect+Proto; charset=utf-8");
+			return response;
+		});
+		expect(await streamSimple(sweModel(), context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "stop",
+			content: [{ type: "text", text: "ok" }],
+		});
+	});
+
+	it("rejects an end frame with a present but invalid error field", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), frame(2, Buffer.from('{"error":null}'))),
+		);
+		expect(await streamSimple(sweModel(), context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Invalid Devin Connect end frame",
+		});
+	});
+
+	it("settles after the end frame when the body never finishes cancelling", async () => {
+		const response = new Response(hangingBody(frame(0, bytesField(3, "ok"), uintField(5, 2)), end), {
+			headers: { "content-type": "application/connect+proto" },
+		});
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, { apiKey: token, fetch: async () => response }).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({ stopReason: "stop" });
+	});
+
+	it("settles when an unread response body never finishes cancelling", async () => {
+		const response = new Response(hangingBody(), { headers: { "content-type": "application/json" } });
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, { apiKey: token, fetch: async () => response }).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Devin Connect did not return a protobuf stream",
+		});
+	});
+
+	it("settles when a malformed frame aborts a body that never finishes cancelling", async () => {
+		const badHeader = Buffer.alloc(5);
+		badHeader[0] = 4;
+		const response = new Response(hangingBody(badHeader), {
+			headers: { "content-type": "application/connect+proto" },
+		});
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, { apiKey: token, fetch: async () => response }).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Invalid Devin Connect frame header",
 		});
 	});
 });

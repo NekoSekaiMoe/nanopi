@@ -127,7 +127,8 @@ export async function* readConnectFrames(body: ReadableStream<Uint8Array>): Asyn
 		}
 		throw new Error("Devin Connect stream was interrupted before its end frame");
 	} finally {
-		await reader.cancel().catch(() => undefined);
+		// Start the cancel, but don't let a body that never settles hold the end frame hostage.
+		void reader.cancel().catch(() => undefined);
 		reader.releaseLock();
 	}
 }
