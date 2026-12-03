@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added `/usage`, a read-only subscription quota report for Grok Build, OpenAI, Anthropic, OpenCode Go, Antigravity, and Devin CLI (issue [#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
 - The webui shows live subagent jobs and their final reports: progress snapshots ride the turn stream, delivered reports are kept as transcript rows, and a reloaded session still shows them (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
 - Added `modules.disabled` in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
 - Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
