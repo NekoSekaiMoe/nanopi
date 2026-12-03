@@ -9,10 +9,12 @@ import { registerContext } from "./context.ts";
 import { registerInit } from "./init.ts";
 import { registerRunRecord } from "./run-record.ts";
 import { registerStatus } from "./status.ts";
+import { registerUsage } from "./usage.ts";
 
 export default function builtinCommandsExtension(pi: ModuleApi): void {
 	registerInit(pi);
 	registerContext(pi);
 	registerStatus(pi);
+	registerUsage(pi);
 	registerRunRecord(pi);
 }
