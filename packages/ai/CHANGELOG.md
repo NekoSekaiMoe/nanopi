@@ -11,6 +11,7 @@
 - URL-safe base64 Google thought signatures are now kept on replay instead of being dropped as invalid (upstream `5531da4d6`)
 - Groq models no longer report `supportsStrictMode`, since Groq constrains `response_format` only: `strict` tool schemas turned omitted optional arguments into 400 errors (upstream `4240517b5`)
 - Devin Connect error end frames with an unrecognized `error.code` now include the upstream code in the message (`Devin Connect rejected the request (code: ...)`) instead of a generic rejection, so the actual cause is diagnosable; the upstream `message` is still not echoed (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Fixed Devin Free sign-in leaving no selectable models: discovery requests the Devin CLI catalog and lists enabled reasoning levels, such as SWE-2 Flash Medium. A reply without any selectors no longer replaces the cached catalog.
 
 ### Changed
 

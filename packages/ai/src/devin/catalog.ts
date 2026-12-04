@@ -20,8 +20,10 @@ import { bytesField, decodeProto, messageField } from "./connect-wire.ts";
 import { DEVIN_CATALOG_URL, DEVIN_STATUS_URL } from "./endpoint.ts";
 import { DEVIN_SESSION_TOKEN_PREFIX } from "./session-token.ts";
 
-const CLIENT_NAME = "nanopi";
-const CLIENT_VERSION = "1.0.0";
+// GetCliModelConfigs returns only defaults, not model rows, for nanopi/1.0.0.
+// Request the Devin CLI catalog with the same client metadata as WindsurfAPI.
+const CLIENT_NAME = "chisel";
+const CLIENT_VERSION = "2026.8.18";
 const CATALOG_TIMEOUT_MS = 15_000;
 
 /** Config field numbers in GetCliModelConfigsResponse.client_model_configs. */
@@ -100,7 +102,7 @@ export interface DevinAccountCatalog {
 	fetchedAt: number;
 	plan: string;
 	models: readonly DevinCatalogEntry[];
-	/** Selectors the account's catalog names, including disabled ones excluded from `models`. */
+	/** Enabled selectors from the account's catalog. */
 	selectors: readonly string[];
 	/** Credits charged per request, keyed by selector. Missing means the upstream sent no quote. */
 	creditRates: Record<string, number>;
@@ -169,13 +171,15 @@ async function unary(url: string, token: string, signal: AbortSignal): Promise<B
 function decodeCatalog(raw: Buffer): DevinCatalogEntry[] {
 	const fields = decodeProto(raw);
 	const models: DevinCatalogEntry[] = [];
+	let hasSelectors = false;
 	for (const value of fields.get(1) ?? []) {
 		if (!Buffer.isBuffer(value)) continue;
 		const config = decodeProto(value);
-		// Field 4 is `disabled`: the selector exists but must not be advertised.
-		if (number(config, F_DISABLED) === 1) continue;
 		const selector = text(config, F_SELECTOR).trim();
 		if (!selector) continue;
+		hasSelectors = true;
+		// Field 4 is `disabled`: the selector exists but must not be advertised.
+		if (number(config, F_DISABLED) === 1) continue;
 		const info = submessage(config, F_MODEL_INFO);
 		models.push({
 			selector,
@@ -183,6 +187,8 @@ function decodeCatalog(raw: Buffer): DevinCatalogEntry[] {
 			alias: info ? text(info, F_ALIAS) : "",
 		});
 	}
+	// A 200 with no model configs is not a catalog. An all-disabled catalog is.
+	if (!hasSelectors) throw new Error("Devin GetCliModelConfigs returned no selectors");
 	return models;
 }
 

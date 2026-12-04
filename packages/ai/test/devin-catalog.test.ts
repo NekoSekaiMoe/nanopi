@@ -3,7 +3,7 @@ import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { devinOAuth } from "../src/auth/oauth/devin.ts";
 import type { OAuthCredential } from "../src/auth/types.ts";
 import { DEVIN_CATALOG_ENDPOINTS, type DevinChatModel, fetchDevinCatalog } from "../src/devin/catalog.ts";
-import { bytesField, messageField, uintField } from "../src/devin/connect-wire.ts";
+import { bytesField, decodeProto, messageField, uintField } from "../src/devin/connect-wire.ts";
 import { createModels, getSupportedThinkingLevels } from "../src/models.ts";
 import { devinProvider, filterDevinModels } from "../src/providers/devin.ts";
 
@@ -135,6 +135,41 @@ describe("Devin account catalog", () => {
 		expect(available.map((model) => model.id)).toContain("swe-2");
 	});
 
+	it("keeps the last known catalog when a successful reply has no selectors", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof nativeFetch>(async (url) => {
+				if (url === DEVIN_CATALOG_ENDPOINTS.catalog) return unaryReply(messageField(4, []));
+				if (url === DEVIN_CATALOG_ENDPOINTS.status) return unaryReply(statusResponse("Free", {}));
+				throw new Error(`Unexpected URL: ${String(url)}`);
+			}),
+		);
+		const credential: OAuthCredential = {
+			type: "oauth",
+			access: token,
+			refresh: "",
+			expires: 0,
+			devinCatalog: { fetchedAt: 1, plan: "free", selectors: ["swe-2-flash-medium"], creditRates: {} },
+		};
+		const refreshed = await devinOAuth.refreshAvailability?.(credential, neverAbortedSignal);
+		expect(refreshed).toEqual(credential);
+	});
+
+	it("accepts a catalog where the upstream explicitly disables every selector", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof nativeFetch>(async (url) => {
+				if (url === DEVIN_CATALOG_ENDPOINTS.catalog) {
+					return unaryReply(catalogResponse([], ["swe-2-flash-medium"]));
+				}
+				if (url === DEVIN_CATALOG_ENDPOINTS.status) return unaryReply(statusResponse("Free", {}));
+				throw new Error(`Unexpected URL: ${String(url)}`);
+			}),
+		);
+		const catalog = await fetchDevinCatalog(token, neverAbortedSignal);
+		expect(catalog.selectors).toEqual([]);
+	});
+
 	it("falls back to the stored credential when a catalog probe fails", async () => {
 		vi.stubGlobal(
 			"fetch",
@@ -149,6 +184,49 @@ describe("Devin account catalog", () => {
 // End-to-end through Models.refresh with network: the probe writes the credential,
 // and getAvailable then filters by that catalog. Mirrors `--list-models --refresh`.
 describe("Devin catalog via network refresh", () => {
+	it("discovers SWE-2 Flash Medium from the Free account's CLI catalog", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async (url, init) => {
+			if (url === DEVIN_CATALOG_ENDPOINTS.catalog) {
+				const body = init?.body;
+				if (!(body instanceof Uint8Array)) throw new Error("Expected a protobuf request");
+				const metadata = decodeProto(Buffer.from(body)).get(1)?.[0];
+				if (!Buffer.isBuffer(metadata)) throw new Error("Expected client metadata");
+				const fields = decodeProto(metadata);
+				// An unrecognized client gets a 200 with defaults but no model configs.
+				if (
+					fields.get(1)?.[0]?.toString() !== "chisel" ||
+					fields.get(12)?.[0]?.toString() !== "chisel" ||
+					fields.get(2)?.[0]?.toString() !== "2026.8.18" ||
+					fields.get(7)?.[0]?.toString() !== "2026.8.18"
+				) {
+					return unaryReply(messageField(4, []));
+				}
+				return unaryReply(
+					catalogResponse(["swe-2-flash-medium"], ["swe-2-flash-high", "swe-2-flash-max", "swe-2-medium"]),
+				);
+			}
+			if (url === DEVIN_CATALOG_ENDPOINTS.status) return unaryReply(statusResponse("Free", {}));
+			throw new Error(`Unexpected URL: ${String(url)}`);
+		});
+		vi.stubGlobal("fetch", fetch);
+
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("devin", async () => ({
+			type: "oauth",
+			access: token,
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		}));
+		const models = createModels({ credentials });
+		models.setProvider(devinProvider());
+		await models.refresh({ allowNetwork: true, providers: ["devin"] });
+
+		const available = await models.getAvailable("devin");
+		expect(available.map((model) => model.id)).toEqual(["swe-2-flash"]);
+		expect(getSupportedThinkingLevels(available[0])).toEqual(["medium"]);
+		expect(available[0].thinkingLevelMap?.medium).toBe("swe-2-flash-medium");
+	});
+
 	it("filters available models to the account catalog and attaches quota", async () => {
 		const fetch = vi.fn<typeof nativeFetch>(async (url) => {
 			if (url === DEVIN_CATALOG_ENDPOINTS.catalog) {
