@@ -72,15 +72,17 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
  */
 function openSessionFor(
 	sessionPath: string,
+	currentSessionDir: string | undefined,
 	options?: { sessionDir?: string; cwdOverride?: string; forkToCwd?: boolean },
 ): SessionManager {
 	const cwdOverride = options?.cwdOverride;
+	const sessionDir = options?.sessionDir ?? currentSessionDir;
 	if (cwdOverride === undefined) {
-		return SessionManager.open(sessionPath, options?.sessionDir);
+		return SessionManager.open(sessionPath, sessionDir);
 	}
 	return options?.forkToCwd
-		? SessionManager.forkFrom(sessionPath, cwdOverride, options?.sessionDir)
-		: SessionManager.open(sessionPath, options?.sessionDir, cwdOverride);
+		? SessionManager.forkFrom(sessionPath, cwdOverride, sessionDir)
+		: SessionManager.open(sessionPath, sessionDir, cwdOverride);
 }
 
 /**
@@ -235,7 +237,7 @@ export class AgentSessionRuntime {
 		},
 	): Promise<{ cancelled: boolean }> {
 		const previousSessionFile = this.session.sessionFile;
-		const sessionManager = openSessionFor(sessionPath, options);
+		const sessionManager = openSessionFor(sessionPath, this.session.sessionManager.getCustomSessionDir(), options);
 		assertSessionCwdExists(sessionManager, this.cwd);
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
@@ -257,7 +259,7 @@ export class AgentSessionRuntime {
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
 	}): Promise<{ cancelled: boolean }> {
 		const previousSessionFile = this.session.sessionFile;
-		const sessionDir = this.session.sessionManager.getSessionDir();
+		const sessionDir = this.session.sessionManager.getCustomSessionDir();
 		const sessionManager = this.session.sessionManager.isPersisted()
 			? SessionManager.create(this.cwd, sessionDir)
 			: SessionManager.inMemory(this.cwd);
@@ -315,7 +317,7 @@ export class AgentSessionRuntime {
 			if (!currentSessionFile) {
 				throw new Error("Persisted session is missing a session file");
 			}
-			const sessionDir = this.session.sessionManager.getSessionDir();
+			const sessionDir = this.session.sessionManager.getCustomSessionDir();
 			if (!targetLeafId) {
 				const sessionManager = SessionManager.create(this.cwd, sessionDir);
 				sessionManager.newSession({ parentSession: currentSessionFile });
@@ -395,7 +397,8 @@ export class AgentSessionRuntime {
 			throw new SessionImportFileNotFoundError(resolvedPath);
 		}
 
-		const sessionDir = this.session.sessionManager.getSessionDir();
+		const customSessionDir = this.session.sessionManager.getCustomSessionDir();
+		const sessionDir = customSessionDir ?? this.session.sessionManager.getSessionDir();
 		if (!existsSync(sessionDir)) {
 			mkdirSync(sessionDir, { recursive: true });
 		}
@@ -416,7 +419,10 @@ export class AgentSessionRuntime {
 
 		let sessionManager: SessionManager;
 		try {
-			sessionManager = openSessionFor(destinationPath, { ...options, sessionDir });
+			sessionManager = openSessionFor(destinationPath, customSessionDir, {
+				...options,
+				sessionDir,
+			});
 			// The import copy is ours to undo: leaving it behind turns every later
 			// retry into an extra `s-1.jsonl` next to the session it failed to open.
 			assertSessionCwdExists(sessionManager, this.cwd);

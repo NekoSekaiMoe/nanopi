@@ -539,3 +539,43 @@ describe("SessionManager session file creation", () => {
 		expect(loaded.getEntries()).toHaveLength(1);
 	});
 });
+
+describe("SessionManager custom session dir intent", () => {
+	let tempDir: string;
+
+	beforeEach(() => {
+		tempDir = join(tmpdir(), `session-custom-dir-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(tempDir, { recursive: true });
+	});
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it("records a custom dir and reports it through the getter", () => {
+		const customDir = join(tempDir, "custom");
+		const session = SessionManager.create(tempDir, customDir);
+
+		expect(session.getSessionDir()).toBe(customDir);
+		expect(session.getCustomSessionDir()).toBe(customDir);
+		expect(session.usesDefaultSessionDir()).toBe(false);
+	});
+
+	it("does not record the cwd default dir as custom", () => {
+		const session = SessionManager.create(tempDir);
+
+		expect(session.getCustomSessionDir()).toBeUndefined();
+		expect(session.usesDefaultSessionDir()).toBe(true);
+	});
+
+	it("records the file's dir when opening a session without an explicit dir", () => {
+		const source = SessionManager.create(tempDir, join(tempDir, "custom"));
+		source.appendMessage(userMsg("hello"));
+		const file = source.getSessionFile()!;
+
+		const opened = SessionManager.open(file);
+
+		expect(opened.getCustomSessionDir()).toBe(join(tempDir, "custom"));
+		expect(opened.usesDefaultSessionDir()).toBe(false);
+	});
+});

@@ -679,6 +679,7 @@ export class SessionManager {
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
 	private sessionDir: string;
+	private customSessionDir: string | undefined;
 	private cwd: string;
 	private persist: boolean;
 	private flushed: boolean = false;
@@ -700,6 +701,7 @@ export class SessionManager {
 	) {
 		this.cwd = resolvePath(cwd);
 		this.sessionDir = normalizePath(sessionDir);
+		this.customSessionDir = this.sessionDir !== getDefaultSessionDirPath(this.cwd) ? this.sessionDir : undefined;
 		this.persist = persist;
 		if (persist && this.sessionDir && !existsSync(this.sessionDir)) {
 			mkdirSync(this.sessionDir, { recursive: true });
@@ -850,8 +852,13 @@ export class SessionManager {
 		return this.sessionDir;
 	}
 
+	/** Explicit custom dir, or undefined when the manager uses the cwd default. */
+	getCustomSessionDir(): string | undefined {
+		return this.customSessionDir;
+	}
+
 	usesDefaultSessionDir(): boolean {
-		return this.sessionDir === getDefaultSessionDirPath(this.cwd);
+		return this.customSessionDir === undefined;
 	}
 
 	getSessionId(): string {

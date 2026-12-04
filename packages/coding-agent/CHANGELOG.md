@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- A custom `--session-dir` is now carried through `/new`, `/fork`, resume, and import, so a session started with an explicit directory keeps writing new transcripts there (issue [#1000](https://cnb.cool/shinytale/agent/nanopi/-/issues/1000))
 - `auth print-api-key` and `auth print-bearer-token` now resolve `--model` without `--provider` when the key comes from an environment variable or `models.json`, instead of reporting `Model "..." not found` (upstream `e1efbcd64`)
 - Loaded skills no longer keep their whole `SKILL.md` in memory: `name` and `description` are copied out of the frontmatter strings, so each live session stops holding one copy per skill file (upstream `fad055892`)
 - `/tree` search now accepts shifted printable keys sent as Kitty CSI-u or xterm `modifyOtherKeys` sequences, so typing uppercase letters and punctuation filters the tree (upstream `84eddd7bb`)
