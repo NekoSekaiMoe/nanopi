@@ -124,7 +124,7 @@ describe("Input component", () => {
 				"ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ０１２３４５６７８９ａｂｃｄｅｆｇｈｉｊｋｌｍ",
 			];
 			const cursorPositions = [
-				{ label: "start", move: (_input: Input) => {} },
+				{ label: "start", move: (input: Input) => input.handleInput("\x01") },
 				{
 					label: "middle",
 					move: (input: Input) => {
