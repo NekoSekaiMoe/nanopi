@@ -185,7 +185,7 @@ function checkTrailer(payload: Buffer): void {
 		case "unavailable":
 			throw new Error("Devin Connect is temporarily unavailable");
 		default:
-			throw new Error("Devin Connect rejected the request");
+			throw new Error(`Devin Connect rejected the request (code: ${code})`);
 	}
 }
 
