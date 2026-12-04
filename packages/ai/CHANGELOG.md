@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Devin Connect error end frames with an unrecognized `error.code` now include the upstream code in the message (`Devin Connect rejected the request (code: ...)`) instead of a generic rejection, so the actual cause is diagnosable; the upstream `message` is still not echoed (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+
 ### Added
 
 - Added the `devin` model provider. Run `nanopi auth login --provider devin` to authorize in the browser and finish through a local callback, then select a model such as `devin/swe-2`. Requests use Devin CLI-compatible headers and the unofficial Connect transport, without a gateway or a CLI subprocess. Credentials from the earlier dashboard flow require re-login (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))

@@ -452,6 +452,19 @@ describe("Devin CLI Connect transport", () => {
 		});
 	});
 
+	it("surfaces an unknown end-frame error code without echoing the upstream message", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(
+				frame(0, bytesField(3, "ok"), uintField(5, 2)),
+				frame(2, Buffer.from(JSON.stringify({ error: { code: "model_not_found", message: token } }))),
+			),
+		);
+		const result = await streamSimple(sweModel(), context, { apiKey: token, fetch }).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toBe("Devin Connect rejected the request (code: model_not_found)");
+		expect(result.errorMessage).not.toContain(token);
+	});
+
 	it("settles after the end frame when the body never finishes cancelling", async () => {
 		const response = new Response(hangingBody(frame(0, bytesField(3, "ok"), uintField(5, 2)), end), {
 			headers: { "content-type": "application/connect+proto" },
