@@ -47,6 +47,19 @@ function callback(url: URL, correctState = true) {
 	return redirect;
 }
 
+async function authorizationUrl(authorize: Promise<URL>, login: Promise<unknown>): Promise<URL> {
+	const loginFailure = login.then(
+		() => {
+			throw new Error("Devin login completed before the auth URL");
+		},
+		(error: unknown) => {
+			throw error;
+		},
+	);
+	void loginFailure.catch(() => undefined);
+	return Promise.race([authorize, loginFailure]);
+}
+
 function frame(flags: number, ...fields: Buffer[]): Buffer {
 	const bytes = Buffer.concat(fields);
 	const payload = flags & 1 ? gzipSync(bytes) : bytes;
@@ -138,16 +151,7 @@ describe("Devin provider", () => {
 		expect(provider.auth.apiKey).toBeUndefined();
 		expect(provider.auth.oauth?.loginLabel).toBe("Sign in with Devin");
 		const login = models.login("devin", "oauth", interaction);
-		const loginFailure = login.then(
-			() => {
-				throw new Error("Devin login completed before the auth URL");
-			},
-			(error: unknown) => {
-				throw error;
-			},
-		);
-		void loginFailure.catch(() => undefined);
-		const url = await Promise.race([authorize, loginFailure]);
+		const url = await authorizationUrl(authorize, login);
 		expect(`${url.origin}${url.pathname}`).toBe("https://app.devin.ai/auth/cli/continue");
 		expect(url.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/callback$/);
 		expect(url.searchParams.get("code_challenge_method")).toBe("S256");
@@ -189,8 +193,8 @@ describe("Devin provider", () => {
 		const fetch = vi.fn<typeof nativeFetch>();
 		vi.stubGlobal("fetch", fetch);
 		const login = devinOAuth.login(interaction);
+		const url = await authorizationUrl(authorize, login);
 		const result = expect(login).rejects.toThrow("Login cancelled");
-		const url = await authorize;
 		controller.abort();
 		await result;
 		expect(fetch).not.toHaveBeenCalled();
@@ -204,8 +208,9 @@ describe("Devin provider", () => {
 			vi.fn(async () => Response.json({ token: jwt({ aud: "devin-cli", sub: "test-account" }) })),
 		);
 		const login = devinOAuth.login(interaction);
+		const url = await authorizationUrl(authorize, login);
 		const result = expect(login).rejects.toThrow("client-bound credential");
-		const response = await nativeFetch(callback(await authorize));
+		const response = await nativeFetch(callback(url));
 		expect(response.status).toBe(502);
 		await result;
 	});
@@ -345,6 +350,23 @@ describe("Devin CLI Connect transport", () => {
 		expect(submessage(proto, 3, 2).get(9)).toEqual([1n]);
 	});
 
+	it("preserves the upstream tool argument error", async () => {
+		const fetch = vi.fn<typeof nativeFetch>(async () =>
+			reply(
+				frame(
+					0,
+					messageField(6, [bytesField(1, "bad"), bytesField(2, "read"), bytesField(5, "unexpected token")]),
+					uintField(5, 10),
+				),
+				end,
+			),
+		);
+		expect(await streamSimple(sweModel(), context, { apiKey: token, fetch }).result()).toMatchObject({
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "bad", name: "read", arguments: {}, argumentsError: "unexpected token" }],
+		});
+	});
+
 	it("never sends credentials to a different destination or uses a gateway key", async () => {
 		const model = sweModel();
 		const fetch = vi.fn<typeof nativeFetch>();
@@ -472,7 +494,13 @@ describe("Devin CLI Connect transport", () => {
 	it("finalizes usage before publishing an error end frame", async () => {
 		const fetch = vi.fn<typeof nativeFetch>(async () =>
 			reply(
-				frame(0, bytesField(3, "partial"), messageField(7, [uintField(2, 10), uintField(3, 5)]), uintField(5, 2)),
+				frame(
+					0,
+					bytesField(3, "partial"),
+					messageField(7, [uintField(2, 10)]),
+					messageField(7, [uintField(3, 5)]),
+					uintField(5, 2),
+				),
 				frame(2, Buffer.from(JSON.stringify({ error: { code: "unavailable" } }))),
 			),
 		);
@@ -520,6 +548,37 @@ describe("Devin CLI Connect transport", () => {
 		expect(settled).toMatchObject({ stopReason: "aborted", errorMessage: "Request aborted" });
 	});
 
+	it("does not send an onPayload mutation when the hook returns undefined", async () => {
+		const model = sweModel();
+		const fetch = vi.fn<typeof nativeFetch>(async () => reply(frame(0, bytesField(3, "ok"), uintField(5, 2)), end));
+		let originalLength = 0;
+		const onPayload = (payload: unknown) => {
+			const body = payload as Buffer;
+			originalLength = body.readUInt32BE(1);
+			body.writeUInt32BE(originalLength + 1, 1);
+			return undefined;
+		};
+		expect(await streamSimple(model, context, { apiKey: token, fetch, onPayload }).result()).toMatchObject({
+			stopReason: "stop",
+		});
+		const sent = fetch.mock.calls[0]?.[1]?.body;
+		expect(Buffer.isBuffer(sent)).toBe(true);
+		expect((sent as Buffer).readUInt32BE(1)).toBe(originalLength);
+	});
+
+	it("stops waiting for a custom fetch when the request is aborted", async () => {
+		const controller = new AbortController();
+		const fetch = vi.fn<typeof nativeFetch>(async () => {
+			setTimeout(() => controller.abort(), 10);
+			return new Promise<Response>(() => undefined);
+		});
+		const settled = await settleBeforeTimeout(
+			streamSimple(sweModel(), context, { apiKey: token, fetch, signal: controller.signal }).result(),
+		);
+		expect(settled).not.toBe("timeout");
+		expect(settled).toMatchObject({ stopReason: "aborted", errorMessage: "Request aborted" });
+	});
+
 	it("validates the envelope of an onPayload replacement", async () => {
 		const model = sweModel();
 		const fetch = vi.fn<typeof nativeFetch>();
@@ -539,6 +598,12 @@ describe("Devin CLI Connect transport", () => {
 			stopReason: "error",
 			errorMessage: "Invalid Devin Connect request frame",
 		});
+		expect(await streamSimple(model, context, { apiKey: token, fetch, onPayload: () => end }).result()).toMatchObject(
+			{
+				stopReason: "error",
+				errorMessage: "Invalid Devin Connect request frame",
+			},
+		);
 		expect(fetch).not.toHaveBeenCalled();
 	});
 

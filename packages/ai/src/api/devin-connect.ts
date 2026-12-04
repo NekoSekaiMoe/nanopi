@@ -39,7 +39,7 @@ const CLIENT_FINGERPRINT = randomBytes(366).toString("hex");
 const SIGN_IN = "Sign in with `nanopi auth login --provider devin`.";
 
 type DevinModel = Model<"devin-connect">;
-type PendingToolCall = { id: string; name: string; args: Buffer[] };
+type PendingToolCall = { id: string; name: string; args: Buffer[]; error?: string };
 
 function chatMessage(source: number, fields: readonly Buffer[]): Buffer {
 	return messageField(3, [bytesField(1, randomUUID()), uintField(2, source), ...fields]);
@@ -253,9 +253,12 @@ async function consume(
 			if (Buffer.isBuffer(name)) lastCall.name ||= name.toString("utf8");
 			const args = parts.get(3)?.at(-1) ?? parts.get(4)?.at(-1);
 			if (Buffer.isBuffer(args)) lastCall.args.push(args);
+			const error = parts.get(5)?.at(-1);
+			if (Buffer.isBuffer(error)) lastCall.error = error.toString("utf8");
 		}
-		const meta = fields.get(7)?.at(-1);
-		if (Buffer.isBuffer(meta)) {
+		const usageFields = fields.get(7) ?? [];
+		for (const meta of usageFields) {
+			if (!Buffer.isBuffer(meta)) continue;
 			const usage = decodeProto(meta);
 			for (const [tag, key] of [
 				[2, "input"],
@@ -269,8 +272,8 @@ async function consume(
 			}
 			const responseModel = usage.get(9)?.at(-1);
 			if (Buffer.isBuffer(responseModel)) output.responseModel = responseModel.toString("utf8");
-			finalizeUsage();
 		}
+		if (usageFields.length > 0) finalizeUsage();
 	}
 	append("thinking", decoder.thinking.end());
 	append("text", decoder.text.end());
@@ -282,7 +285,7 @@ async function consume(
 	finalizeUsage();
 	if (finish === 1 || finish === 3 || finish === 5 || finish === 9) return "length";
 	if (finish === 10 && !calls.size) throw new Error("Devin Connect response is missing its tool call");
-	for (const { id, name, args } of calls.values()) {
+	for (const { id, name, args, error } of calls.values()) {
 		if (!name) throw new Error("Devin Connect response is missing a tool name");
 		const contentIndex = output.content.length;
 		const toolCall: ToolCall = { type: "toolCall", id, name, arguments: {} };
@@ -291,6 +294,7 @@ async function consume(
 		const json = Buffer.concat(args).toString("utf8");
 		if (json) stream.push({ type: "toolcall_delta", contentIndex, delta: json, partial: output });
 		Object.assign(toolCall, parseToolCallArguments(json));
+		if (error) toolCall.argumentsError = error;
 		stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
 	}
 	return calls.size ? "toolUse" : "stop";
@@ -327,10 +331,14 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 			if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
 			deadline = AbortSignal.timeout(options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS);
 			const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-			let body = encodeRequest(model, context, token, options);
+			const generated = encodeRequest(model, context, token, options);
+			let body = generated;
 			if (options.onPayload) {
 				signal.throwIfAborted();
-				const replacement = await raceWithAbortSignal(Promise.resolve(options.onPayload(body, model)), signal);
+				const replacement = await raceWithAbortSignal(
+					Promise.resolve(options.onPayload(Buffer.from(generated), model)),
+					signal,
+				);
 				if (replacement !== undefined) {
 					if (!(replacement instanceof Uint8Array)) {
 						throw new Error("Devin Connect payload replacement must be a Uint8Array");
@@ -340,16 +348,26 @@ export const streamSimple: StreamFunction<"devin-connect", SimpleStreamOptions> 
 				}
 			}
 			if (expires <= Date.now()) throw new Error(`Devin session expired. ${SIGN_IN}`);
+			signal.throwIfAborted();
 			const headers = connectHeaders(model, token, options);
+			let request: Promise<Response> | undefined;
 			try {
-				response = await (options.fetch ?? fetch)(DEVIN_CONNECT_URL, {
+				request = (options.fetch ?? fetch)(DEVIN_CONNECT_URL, {
 					method: "POST",
 					headers,
 					body,
 					redirect: "error",
 					signal,
 				});
+				response = await raceWithAbortSignal(request, signal);
 			} catch {
+				// A transport that ignores the signal may still resolve; drop its body.
+				void request?.then(
+					(late) => {
+						void late.body?.cancel().catch(() => undefined);
+					},
+					() => undefined,
+				);
 				throw new Error("Devin Connect request failed");
 			}
 			const summary = { status: response.status, headers: Object.fromEntries(response.headers) };

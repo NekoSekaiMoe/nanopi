@@ -18,7 +18,7 @@ Ref: shinytale/agent/nanopi#988
 
 ## Wire 校验
 
-成功结束帧必须省略 `error`；字段存在但不是合法错误对象时按非法帧拒绝。`onPayload` 在发送前收到已编码的 Connect 帧，替换值只能是 `Uint8Array`，并与生成请求共用单帧 16 MiB 上限；它和 `onResponse`/`onErrorResponse` 的等待都受请求信号约束。用量分项一到就同步汇总与计价，失败结束帧也保留 `totalTokens` 和费用。工具结果按 schema 写入 `tool_result_is_error`（字段 9）。读取循环用请求信号中断挂起的 `read()`，自定义 `fetch` 不响应取消时不会永久等待。
+成功结束帧必须省略 `error`；字段存在但不是合法错误对象时按非法帧拒绝。`onPayload` 在发送前收到已编码请求帧的副本；返回 `undefined` 时发送原帧，显式替换只能是 `Uint8Array`，并复用单帧 16 MiB 上限、长度校验和未压缩请求标志。它和 `onResponse`/`onErrorResponse`、`fetch` 的等待都受请求信号约束，读取循环也用信号中断挂起的 `read()`；自定义传输不响应取消时不会永久等待。同一帧的多个用量子消息按顺序合并后汇总和计价，失败结束帧仍保留 `totalTokens` 与费用。工具结果按 schema 写入 `tool_result_is_error`（字段 9），工具调用的 `invalid_json_err`（字段 5）写入 `argumentsError`。
 
 ## Alternatives considered
 
@@ -28,4 +28,4 @@ Ref: shinytale/agent/nanopi#988
 ## Consequences
 
 - 模型和登录不依赖 WindsurfAPI 或官方 CLI 进程。浏览器需要能访问 nanopi 的本机回调；旧网关凭据或过期的 Devin 会话需要重新登录。
-- `packages/ai/test/devin-provider.test.ts` 用真实 loopback 和模拟上游验证登录、凭据存储、CLI 请求头、SWE selector、流解析、工具结果与错误标志、结束帧校验、`onPayload` 替换和取消、请求帧大小以及失败结束帧的用量汇总。未用真实 Devin 账号验证端到端。
+- `packages/ai/test/devin-provider.test.ts` 用真实 loopback 和模拟上游验证登录、凭据存储、CLI 请求头、SWE selector、流解析、工具结果与错误标志、结束帧校验、`onPayload` 副本/替换/取消、请求帧大小与标志、多用量子消息合并、自定义 `fetch` 取消以及失败结束帧的用量汇总。未用真实 Devin 账号验证端到端。

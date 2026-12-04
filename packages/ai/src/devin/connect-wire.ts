@@ -45,6 +45,7 @@ export function encodeConnectRequest(payload: Buffer): Buffer<ArrayBuffer> {
 /** Validate the single envelope a hook may substitute for the generated request. */
 export function assertConnectRequestFrame(frame: Buffer): void {
 	if (frame.length < HEADER_BYTES) throw new Error("Invalid Devin Connect request frame");
+	if (frame[0] !== 0) throw new Error("Invalid Devin Connect request frame");
 	const length = frame.readUInt32BE(1);
 	if (length > MAX_FRAME_BYTES) throw new Error("Devin Connect request is too large");
 	if (length !== frame.length - HEADER_BYTES) throw new Error("Invalid Devin Connect request frame");
