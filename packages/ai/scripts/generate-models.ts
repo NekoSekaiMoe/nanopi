@@ -1206,6 +1206,7 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
 	const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
 	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
+	const isGroq = provider === "groq" || baseUrl.includes("api.groq.com");
 	const isTogetherReasoningOnly = isTogether && TOGETHER_REASONING_ONLY_MODELS.has(model.id);
 	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
 
@@ -1278,7 +1279,9 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		chatTemplateArgs: {},
 		zaiToolStream: false,
 		// Preserve built-in behavior as explicit metadata against the conservative runtime default.
-		supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isCerebras,
+		// Groq applies strict schemas to `response_format` only, not to tool calls: it validates the generated
+		// arguments without constraining them, so `strict` tools turn omitted optional arguments into 400s.
+		supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isCerebras && !isGroq,
 		supportsOpenAIGrammarTools: false,
 		supportsMidConvoSystemMessages: false,
 		supportsMidConvoToolAdditions: false,

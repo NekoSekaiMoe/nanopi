@@ -327,6 +327,19 @@ describe("detectCapabilities", () => {
 		});
 	});
 
+	it("uses 256 colors under GNU screen despite an inherited COLORTERM", () => {
+		// screen drops 24-bit color unless its `truecolor` option is on, which COLORTERM cannot tell.
+		withEnv({ TERM: "screen-256color", COLORTERM: "truecolor" }, () => {
+			assert.strictEqual(detectCapabilities().trueColor, false);
+		});
+		withEnv({ TERM: "screen-256color-direct", COLORTERM: "truecolor" }, () => {
+			assert.strictEqual(detectCapabilities().trueColor, true);
+		});
+		withEnv({ TERM: "screen-256color", COLORTERM: "truecolor", NANOPI_TRUE_COLOR: "1" }, () => {
+			assert.strictEqual(detectCapabilities().trueColor, true);
+		});
+	});
+
 	// #10573
 	it("enables hyperlinks without images for Herdr", () => {
 		withEnv({ TERM_PROGRAM: "herdr", TERM: "xterm-256color", COLORTERM: "truecolor", KITTY_WINDOW_ID: "1" }, () => {

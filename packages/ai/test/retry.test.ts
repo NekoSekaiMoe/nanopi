@@ -72,6 +72,7 @@ describe("provider retry classification", () => {
 			"stream was interrupted",
 			"http/2 stream failed",
 			"HTTP2 stream failed",
+			"upstream_error: upstream SSE stream failed",
 		]) {
 			expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 		}
@@ -104,6 +105,30 @@ describe("provider retry classification", () => {
 		"Service unavailable: The service is temporarily unavailable.",
 	])("matches service unavailable wording: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
+	it("matches Bedrock throttling wording", () => {
+		// ThrottlingException surfaces as "Throttling error: ..." from formatBedrockError.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "Throttling error: Too many tokens" }),
+			),
+		).toBe(true);
+	});
+
+	it("retries a Google MALFORMED_RESPONSE stop and keeps other Google stops terminal", () => {
+		// Native google-generative-ai and google-vertex report a malformed response this way.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Provider stopped with: MALFORMED_RESPONSE",
+				}),
+			),
+		).toBe(true);
+		for (const errorMessage of ["Provider stopped with: MALFORMED_FUNCTION_CALL", "Provider stopped with: SAFETY"]) {
+			expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
+		}
 	});
 
 	it("matches gateway wording for a closed connection", () => {
