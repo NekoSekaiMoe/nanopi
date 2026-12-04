@@ -29,6 +29,7 @@
 - Fixed Sign in with ChatGPT from the webui failing with a missing device ID. The browser login now reads the installation UUID from the global settings, as the CLI and TUI already do (issue [#925](https://cnb.cool/shinytale/agent/nanopi/-/issues/925))
 - TUI now shows plan steps only on the Working line; the duplicate todo widget above the editor is cleared on every refresh (issue [#930](https://cnb.cool/shinytale/agent/nanopi/-/issues/930))
 - pi-fake-opencode no longer reports the build host as the OpenCode client's environment. The injected `<env>` block is built from a per-request snapshot of the session (working directory, workspace root, platform, git repository) and writes `unknown` for anything the session does not state, and the official `shell`/`bash` tool description now names the client's own shell rather than always claiming Linux. Anthropic requests on the `/inference` lanes carry the CLI's single `anthropic-beta` flag instead of the AI SDK's derived set (issue [#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
+- Fixed `/usage` sending Sign in with ChatGPT credentials to the Codex usage endpoint. The Codex row uses Codex OAuth and suggests `nanopi auth login --provider openai-codex` when no Codex OAuth token is available. The separate ChatGPT row links to ChatGPT's Usage settings when a ChatGPT OAuth login is saved.
 
 ## [20261128]
 

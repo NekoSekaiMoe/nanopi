@@ -23,13 +23,15 @@ Extensions, prompt templates, and skills can add commands. The command menu in n
 | `/resume` | Switch to another saved session |
 | `/name [name]` | Set the session display name, or show the current name when omitted |
 | `/session` | Show current session information and statistics |
-| `/usage` | Show subscription quota and reset times for configured providers |
+| `/usage` | Open a scrollable window with subscription quota and reset times |
 | `/tree` | Navigate the session tree |
 | `/fork` | Create a new session from an earlier user message |
 | `/clone` | Duplicate the current session at its current position |
 | `/compact [instructions]` | Compact the current context, optionally with custom instructions |
 | `/import <path>` | Import and resume a JSONL session |
 | `/context` | Show the current context-window distribution with previews |
+
+The `/usage` window shows separate rows for Sign in with ChatGPT and OpenAI Codex. Codex quota requires a Codex login. For Sign in with ChatGPT, check [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
 
 ## Export and share
 

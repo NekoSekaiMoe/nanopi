@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AuthResult } from "@nanopi/pi-ai";
 import { clientHeaders } from "@nanopi/pi-ai/api/antigravity-request";
+import { getOpenAICodexAccountId } from "@nanopi/pi-ai/utils/openai-codex-account-id";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 
 export interface UsageWindow {
@@ -256,18 +257,42 @@ async function checkGrokBuild(ctx: UsageCheckContext): Promise<UsageCheckResult>
 	}
 }
 
-async function checkOpenAI(ctx: UsageCheckContext): Promise<UsageCheckResult> {
-	const base = { provider: "openai", label: "OpenAI" };
-	const auth = await resolvedAuth(ctx.modelRegistry, "openai");
-	const token = bearerToken(auth);
-	if (!token) return unavailable(base.provider, base.label, "not configured");
+async function checkChatGPTLogin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
+	const base = { provider: "openai", label: "Sign in with ChatGPT", windows: [] };
 	try {
+		// Only inspect saved login metadata; this OAuth grant does not expose quota.
+		const credentials = await ctx.modelRegistry.listCredentials({ signal: ctx.signal });
+		return {
+			...base,
+			detail: credentials.some(({ providerId, type }) => providerId === base.provider && type === "oauth")
+				? "login stored; view usage at https://chatgpt.com/settings/usage"
+				: "not signed in",
+		};
+	} catch (error) {
+		return { ...base, error: errorMessage(error) };
+	}
+}
+
+async function checkOpenAICodex(ctx: UsageCheckContext): Promise<UsageCheckResult> {
+	const base = { provider: "openai-codex", label: "OpenAI Codex" };
+	try {
+		// Sign in with ChatGPT (openai) is a separate grant for the public Responses API.
+		const auth = await ctx.modelRegistry.getProviderAuth(base.provider);
+		const token = auth?.source === "OAuth" ? auth.auth.apiKey?.trim() : undefined;
+		if (!token) {
+			return unavailable(base.provider, base.label, "not signed in; run nanopi auth login --provider openai-codex");
+		}
+		const accountId = getOpenAICodexAccountId(token);
+		if (!accountId) {
+			return unavailable(base.provider, base.label, "Codex OAuth token has no ChatGPT account ID; sign in again");
+		}
 		const data = json(
 			await fetchJson(
 				"https://chatgpt.com/backend-api/wham/usage",
 				{
 					headers: {
 						Authorization: `Bearer ${token}`,
+						"ChatGPT-Account-Id": accountId,
 						Accept: "application/json",
 						"User-Agent": "nanopi-usage",
 					},
@@ -545,7 +570,8 @@ async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 
 export const usageChecks = [
 	checkGrokBuild,
-	checkOpenAI,
+	checkChatGPTLogin,
+	checkOpenAICodex,
 	checkAnthropic,
 	checkOpenCodeGo,
 	checkAntigravity,
@@ -560,7 +586,7 @@ export function formatUsageReport(results: readonly UsageCheckResult[]): string 
 	const lines: string[] = [];
 	for (const result of results) {
 		if (result.windows.length === 0) {
-			lines.push(`${result.label}: ${result.error ?? "unavailable"}`);
+			lines.push(`${result.label}: ${result.error ?? result.detail ?? "unavailable"}`);
 			continue;
 		}
 		lines.push(
