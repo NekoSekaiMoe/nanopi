@@ -268,8 +268,12 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("preserves strict tools for capable built-in Chat Completions models", async () => {
-		const model = getModel("groq", "openai/gpt-oss-20b")!;
-		expect(model.compat?.supportsStrictMode).toBe(true);
+		const model = {
+			...localOpenAICompletionsModel,
+			id: "strict-model",
+			name: "Strict Model",
+			compat: { supportsStrictMode: true },
+		} satisfies Model<"openai-completions">;
 		const tool: Tool = {
 			name: "ping",
 			description: "Ping tool",

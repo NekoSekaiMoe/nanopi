@@ -17,6 +17,9 @@
 
 ### Fixed
 
+- `auth print-api-key` and `auth print-bearer-token` now resolve `--model` without `--provider` when the key comes from an environment variable or `models.json`, instead of reporting `Model "..." not found` (upstream `e1efbcd64`)
+- Loaded skills no longer keep their whole `SKILL.md` in memory: `name` and `description` are copied out of the frontmatter strings, so each live session stops holding one copy per skill file (upstream `fad055892`)
+- `/tree` search now accepts shifted printable keys sent as Kitty CSI-u or xterm `modifyOtherKeys` sequences, so typing uppercase letters and punctuation filters the tree (upstream `84eddd7bb`)
 - Subagent children no longer write their task brief into `~/.nanopi/agent/sessions` on every exit. A nanopi child runs with `--no-session` unless it owns a concrete session id to resume, so neither a persisted nor an ephemeral parent leaves an orphan transcript behind (issue [#993](https://cnb.cool/shinytale/agent/nanopi/-/issues/993))
 - `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
 - Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))

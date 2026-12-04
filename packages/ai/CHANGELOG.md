@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
+- A native Google `MALFORMED_RESPONSE` stop is now retried; other Google stops such as `SAFETY` and `MALFORMED_FUNCTION_CALL` stay terminal (upstream `db5ee1b18`)
+- Gateway errors worded `upstream SSE stream failed` are now retried (upstream `e67240c1f`)
+- OpenCode Go's `decoded body exceeds N bytes` 400 is now treated as request byte-size context overflow, so the session compacts instead of failing (upstream `e2e8a4fb2`)
+- URL-safe base64 Google thought signatures are now kept on replay instead of being dropped as invalid (upstream `5531da4d6`)
+- Groq models no longer report `supportsStrictMode`, since Groq constrains `response_format` only: `strict` tool schemas turned omitted optional arguments into 400 errors (upstream `4240517b5`)
 - Devin Connect error end frames with an unrecognized `error.code` now include the upstream code in the message (`Devin Connect rejected the request (code: ...)`) instead of a generic rejection, so the actual cause is diagnosable; the upstream `message` is still not echoed (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
 
 ### Added
