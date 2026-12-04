@@ -12,6 +12,10 @@
 - Groq models no longer report `supportsStrictMode`, since Groq constrains `response_format` only: `strict` tool schemas turned omitted optional arguments into 400 errors (upstream `4240517b5`)
 - Devin Connect error end frames with an unrecognized `error.code` now include the upstream code in the message (`Devin Connect rejected the request (code: ...)`) instead of a generic rejection, so the actual cause is diagnosable; the upstream `message` is still not echoed (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
 
+### Changed
+
+- The `devin` provider now reads the signed-in account's model catalog and quota snapshot through two read-only Devin Connect RPCs. `--list-models --refresh` and availability refreshes narrow the offered models to selectors the plan can name, drop thinking tiers the plan cannot use, and add a per-model `quota` annotation (`plan`, credit rate, quota reset times). A probe failure keeps the last-known catalog; no catalog yet keeps the packaged list (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+
 ### Added
 
 - Added the `devin` model provider. Run `nanopi auth login --provider devin` to authorize in the browser and finish through a local callback, then select a model such as `devin/swe-2`. Requests use Devin CLI-compatible headers and the unofficial Connect transport, without a gateway or a CLI subprocess. Credentials from the earlier dashboard flow require re-login (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))

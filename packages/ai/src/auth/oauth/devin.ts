@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { fetchDevinCatalog, toCatalogMetadata } from "../../devin/catalog.ts";
 import { DEVIN_SESSION_TOKEN_PREFIX, parseDevinSessionToken } from "../../devin/session-token.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { startOAuthCallbackServer } from "./callback-server.ts";
@@ -40,6 +41,17 @@ async function exchange(code: string, verifier: string, signal: AbortSignal): Pr
 	return { type: "oauth", access: token, refresh: "", expires };
 }
 
+/** Fetch account-scoped catalog/quota data. Failures keep the stored credential unchanged. */
+async function withDevinCatalog(credential: OAuthCredential, signal: AbortSignal): Promise<OAuthCredential> {
+	if (!credential.access.startsWith(DEVIN_SESSION_TOKEN_PREFIX)) return credential;
+	try {
+		const catalog = await fetchDevinCatalog(credential.access, signal);
+		return { ...credential, devinCatalog: toCatalogMetadata(catalog) };
+	} catch {
+		return credential;
+	}
+}
+
 async function login(interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
 	const { verifier, challenge } = await generatePKCE();
 	const state = randomBytes(32).toString("base64url");
@@ -72,7 +84,7 @@ async function login(interaction: ProviderAuthInteraction): Promise<OAuthCredent
 		});
 		const credential = await callback.wait();
 		if (!credential) throw new Error("Missing Devin authorization code");
-		return credential;
+		return withDevinCatalog(credential, signal);
 	} finally {
 		callback.close();
 		completion.abort();
@@ -87,6 +99,7 @@ export const devinOAuth: OAuthAuth = {
 	async refresh() {
 		throw new Error(`Devin sessions cannot be refreshed. ${SIGN_IN}`);
 	},
+	refreshAvailability: withDevinCatalog,
 	async toAuth(credential) {
 		if (!credential.access.startsWith(DEVIN_SESSION_TOKEN_PREFIX)) {
 			throw new Error(`Stored credential is not a Devin session. ${SIGN_IN}`);

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `--list-models` now shows a `quota` column with the subscription plan and per-model credit rate for Devin models, or `-` when the provider reports no quota (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+
 ### Added
 
 - Added `/usage`, a read-only subscription quota report for Grok Build, OpenAI, Anthropic, OpenCode Go, Antigravity, and Devin CLI (issue [#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
