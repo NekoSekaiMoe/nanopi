@@ -31,6 +31,8 @@ Extensions, prompt templates, and skills can add commands. The command menu in n
 | `/import <path>` | Import and resume a JSONL session |
 | `/context` | Show the current context-window distribution with previews |
 
+For OpenAI, `/usage` reads quota from a Codex login. If you use Sign in with ChatGPT, check [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
+
 ## Export and share
 
 | Command | Description |

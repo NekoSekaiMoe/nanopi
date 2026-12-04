@@ -1,5 +1,6 @@
 import { strictEqual } from "node:assert";
-import { describe, it } from "vitest";
+import type { AuthResult } from "@nanopi/pi-ai";
+import { describe, expect, it, vi } from "vitest";
 import type { ModelRegistry } from "../src/core/model-registry.ts";
 import {
 	formatUsageReport,
@@ -7,24 +8,27 @@ import {
 	type UsageCheckContext,
 } from "../src/modules/builtin-commands/usage-checks.ts";
 
-function context(tokens: Record<string, string | undefined>, responses: Record<string, unknown>): UsageCheckContext {
+const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_ACCOUNT_ID = "codex-account-id";
+const CODEX_ACCESS_TOKEN = `header.${Buffer.from(
+	JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: CODEX_ACCOUNT_ID } }),
+).toString("base64url")}.signature`;
+
+function context(auth: Record<string, AuthResult | undefined>, responses: Record<string, unknown>) {
 	const modelRegistry = {
-		getProviderAuth: async (provider: string) => {
-			const token = tokens[provider];
-			return token ? { auth: { apiKey: token } } : undefined;
-		},
+		getProviderAuth: vi.fn(async (provider: string) => auth[provider]),
 	} as unknown as ModelRegistry;
 	return {
 		modelRegistry,
 		agentDir: "/nonexistent",
 		now: () => Date.parse("2026-12-03T00:00:00Z"),
-		fetch: (async (input: string | URL | Request, _init?: RequestInit) => {
+		fetch: vi.fn<typeof globalThis.fetch>(async (input) => {
 			const url = String(input);
 			const payload = responses[url];
 			if (payload === undefined) throw new Error(`unexpected URL ${url}`);
 			return new Response(JSON.stringify(payload), { status: 200 });
-		}) as typeof fetch,
-	};
+		}),
+	} satisfies UsageCheckContext;
 }
 
 describe("formatUsageReport", () => {
@@ -32,22 +36,27 @@ describe("formatUsageReport", () => {
 		const report = formatUsageReport([
 			{ provider: "grok-build", label: "Grok Build", windows: [], error: "not configured" },
 			{
-				provider: "openai",
-				label: "OpenAI",
+				provider: "openai-codex",
+				label: "OpenAI Codex",
 				windows: [{ label: "5h", usedPercent: 24.6, remainingPercent: 75.4, resetAt: 1796256000 }],
 				detail: "plan plus",
 			},
 		]);
 		strictEqual(report.includes("Grok Build: not configured"), true);
-		strictEqual(report.includes("OpenAI (plan plus)"), true);
+		strictEqual(report.includes("OpenAI Codex (plan plus)"), true);
 		strictEqual(report.includes("5h: 25% used, resets 2026-12-03T00:00:00.000Z"), true);
 	});
 });
 
 describe("runUsageChecks", () => {
-	it("reads Grok Build, OpenAI, and Anthropic quota endpoints without model requests", async () => {
+	it("reads Grok Build, OpenAI Codex, and Anthropic quota endpoints without model requests", async () => {
 		const ctx = context(
-			{ xai: "xai-token", openai: "openai-token", anthropic: "sk-ant-oat-test" },
+			{
+				xai: { auth: { apiKey: "xai-token" } },
+				openai: { source: "OAuth", auth: { apiKey: "chatgpt-token" } },
+				"openai-codex": { source: "OAuth", auth: { apiKey: CODEX_ACCESS_TOKEN } },
+				anthropic: { auth: { apiKey: "sk-ant-oat-test" } },
+			},
 			{
 				"https://cli-chat-proxy.grok.com/v1/billing?format=credits": {
 					config: {
@@ -63,7 +72,7 @@ describe("runUsageChecks", () => {
 				"https://cli-chat-proxy.grok.com/v1/user?include=subscription": {
 					subscriptionTier: "supergrok",
 				},
-				"https://chatgpt.com/backend-api/wham/usage": {
+				[CODEX_USAGE_URL]: {
 					plan_type: "plus",
 					rate_limit: {
 						primary_window: { used_percent: 10, reset_after_seconds: 1800 },
@@ -76,20 +85,50 @@ describe("runUsageChecks", () => {
 				},
 			},
 		);
-		const [grok, openai, anthropic] = await runUsageChecks(ctx);
+		const [grok, codex, anthropic] = await runUsageChecks(ctx);
 		strictEqual(grok.windows.length, 2);
 		strictEqual(grok.windows[0].usedPercent, 20);
 		strictEqual(grok.windows[1].usedPercent, 20);
 		strictEqual(grok.windows[0].resetAt, 1796342400);
 		strictEqual(grok.detail, "plan supergrok, on-demand enabled");
-		strictEqual(openai.windows.length, 2);
-		strictEqual(openai.detail, "plan plus");
+		strictEqual(codex.provider, "openai-codex");
+		strictEqual(codex.windows.length, 2);
+		strictEqual(codex.detail, "plan plus");
 		strictEqual(anthropic.windows[0].resetAt, 1796259600);
+		const [, request] = ctx.fetch.mock.calls.find(([url]) => url === CODEX_USAGE_URL) ?? [];
+		const headers = new Headers(request?.headers);
+		strictEqual(headers.get("Authorization"), `Bearer ${CODEX_ACCESS_TOKEN}`);
+		strictEqual(headers.get("ChatGPT-Account-Id"), CODEX_ACCOUNT_ID);
+		expect(ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalledWith("openai");
+	});
+
+	it.each([
+		["Sign in with ChatGPT", { openai: { source: "OAuth", auth: { apiKey: "chatgpt-token" } } }],
+		["an OpenAI API key", { openai: { source: "OPENAI_API_KEY", auth: { apiKey: "openai-api-key" } } }],
+		[
+			"a key configured under openai-codex",
+			{ "openai-codex": { source: "configured API key", auth: { apiKey: CODEX_ACCESS_TOKEN } } },
+		],
+	] as const)("does not request Codex usage with only %s", async (_title, auth) => {
+		const ctx = context(auth, {});
+		const [, codex] = await runUsageChecks(ctx);
+		strictEqual(codex.windows.length, 0);
+		expect(codex.error).toContain("https://chatgpt.com/settings/usage");
+		expect(ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalledWith("openai");
+		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
+	});
+
+	it("does not request Codex usage without a Codex account ID", async () => {
+		const ctx = context({ "openai-codex": { source: "OAuth", auth: { apiKey: "header.e30.signature" } } }, {});
+		const [, codex] = await runUsageChecks(ctx);
+		strictEqual(codex.windows.length, 0);
+		expect(codex.error).toContain("no ChatGPT account ID");
+		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
 	});
 
 	it("reads Antigravity bucket quotas and treats missing fractions as exhausted", async () => {
 		const ctx = context(
-			{ antigravity: "google-token" },
+			{ antigravity: { auth: { apiKey: "google-token" } } },
 			{
 				"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": { project: "demo-project" },
 				"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary": {
@@ -119,7 +158,7 @@ describe("runUsageChecks", () => {
 
 	it("reads Devin CLI consumed percentages from the quota endpoint", async () => {
 		const ctx = context(
-			{ devin: "windsurf-token" },
+			{ devin: { auth: { apiKey: "windsurf-token" } } },
 			{
 				"https://app.devin.ai/api/users/current-membership": { org: { org_id: "org-demo" } },
 				"https://app.devin.ai/api/org-demo/billing/quota/usage": {
