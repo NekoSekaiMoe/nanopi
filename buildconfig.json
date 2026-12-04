@@ -146,7 +146,7 @@
 			"description": "Google Antigravity OAuth login flow"
 		},
 		"oauth/devin": {
-			"description": "Devin / WindsurfAPI operator OAuth login flow"
+			"description": "Devin browser OAuth login with a loopback callback"
 		},
 		"oauth/github-copilot": {
 			"description": "GitHub Copilot OAuth login flow"
@@ -346,7 +346,7 @@
 			]
 		},
 		"endpoint": {
-			"description": "Every endpoint implementation except the cloud-vendor ones: the AWS Bedrock APIs (bedrock-converse-stream, bedrock-mantle-*) and the two shapes nothing in a trimmed build registers (cloudflare-workers-ai-system-one, openai-decisions) are dropped. A build on this set carries no AWS SDK and no `@aws/bedrock-token-generator` client, so `models.json` cannot name a bedrock api: an entry that does is skipped at load time (packages/coding-agent/src/core/provider-composer.ts). Measured on the base artifact: 870 KiB, 428 KiB of it the Bedrock implementations and the rest a second copy of @smithy that only the AWS variant of the openai client pulls",
+			"description": "General endpoint implementations: the AWS Bedrock APIs (bedrock-converse-stream, bedrock-mantle-*) and API shapes a trimmed build doesn't register (devin-connect, cloudflare-workers-ai-system-one, openai-decisions) are dropped. A build on this set carries no AWS SDK and no `@aws/bedrock-token-generator` client, so `models.json` cannot name a bedrock api: an entry that does is skipped at load time (packages/coding-agent/src/core/provider-composer.ts). Measured on the base artifact: 870 KiB, 428 KiB of it the Bedrock implementations and the rest a second copy of @smithy that only the AWS variant of the openai client pulls",
 			"apis": [
 				"anthropic-messages",
 				"azure-openai-responses",

@@ -61,6 +61,7 @@ export type KnownApi =
 	| "openai-codex-responses"
 	| "anthropic-messages"
 	| "bedrock-converse-stream"
+	| "devin-connect"
 	| "google-generative-ai"
 	| "google-vertex"
 	| "antigravity"
@@ -293,6 +294,7 @@ export interface ApiOptionsMap {
 	"google-vertex": GoogleVertexOptions;
 	antigravity: GoogleOptions;
 	"bedrock-converse-stream": BedrockOptions;
+	"devin-connect": SimpleStreamOptions;
 	"nanopi-messages": NanoPiMessagesOptions;
 }
 
