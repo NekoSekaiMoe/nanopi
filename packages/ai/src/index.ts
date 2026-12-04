@@ -46,6 +46,7 @@ export type {
 	OAuthSelectOption,
 	OAuthSelectPrompt,
 } from "./compat/extension-oauth-types.ts";
+export type { DevinCatalogMetadata, DevinModelQuota } from "./devin/catalog.ts";
 export * from "./models.ts";
 export * from "./models-store.ts";
 // Re-exported by name, not by `export *`: `."/compat"` kept `./providers/faux.ts` when this entry

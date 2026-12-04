@@ -32,6 +32,8 @@ export interface OAuthCredentials {
 export interface OAuthCredential extends OAuthCredentials {
 	type: "oauth";
 	env?: ProviderEnv;
+	/** Non-secret account-scoped model catalog and quota snapshot, set by providers that support it. */
+	devinCatalog?: unknown;
 }
 
 /** One type-tagged credential per provider — the shape of today's auth.json. */

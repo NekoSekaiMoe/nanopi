@@ -51,7 +51,10 @@ export function assertConnectRequestFrame(frame: Buffer): void {
 	if (length !== frame.length - HEADER_BYTES) throw new Error("Invalid Devin Connect request frame");
 }
 
-type ProtoValue = bigint | Buffer;
+/** Fixed-width scalars have no varint representation; they carry their wire type so callers can decode them. */
+export type Fixed32Value = { fixed32: number };
+export type Fixed64Value = { fixed64: bigint };
+export type ProtoValue = bigint | Buffer | Fixed32Value | Fixed64Value;
 
 export function decodeProto(bytes: Buffer): Map<number, ProtoValue[]> {
 	const fields = new Map<number, ProtoValue[]>();
@@ -79,9 +82,14 @@ export function decodeProto(bytes: Buffer): Map<number, ProtoValue[]> {
 			if (length > bytes.length - offset) throw new Error("Truncated Devin Connect protobuf field");
 			value = bytes.subarray(offset, offset + length);
 			offset += length;
-		} else if (wire === 1 || wire === 5) {
-			offset += wire === 1 ? 8 : 4;
-			if (offset > bytes.length) throw new Error("Truncated Devin Connect protobuf field");
+		} else if (wire === 5) {
+			if (offset + 4 > bytes.length) throw new Error("Truncated Devin Connect protobuf field");
+			value = { fixed32: bytes.readFloatLE(offset) };
+			offset += 4;
+		} else if (wire === 1) {
+			if (offset + 8 > bytes.length) throw new Error("Truncated Devin Connect protobuf field");
+			value = { fixed64: bytes.readBigInt64LE(offset) };
+			offset += 8;
 		} else throw new Error("Unsupported Devin Connect protobuf field type");
 		if (value !== undefined) {
 			const previous = fields.get(tag);
