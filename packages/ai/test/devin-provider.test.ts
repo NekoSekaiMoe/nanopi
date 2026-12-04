@@ -607,6 +607,30 @@ describe("Devin CLI Connect transport", () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
+	it("rejects tool choices outside the provider-neutral contract", async () => {
+		const model = sweModel();
+		const fetch = vi.fn<typeof nativeFetch>();
+		const required = {
+			apiKey: token,
+			fetch,
+			toolChoice: "required",
+		} as unknown as Parameters<typeof streamSimple>[2];
+		expect(await streamSimple(model, context, required).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: expect.stringContaining('does not support toolChoice "required"'),
+		});
+		const named = {
+			apiKey: token,
+			fetch,
+			toolChoice: { type: "tool", name: "read" },
+		} as unknown as Parameters<typeof streamSimple>[2];
+		expect(await streamSimple(model, context, named).result()).toMatchObject({
+			stopReason: "error",
+			errorMessage: expect.stringContaining("does not support toolChoice"),
+		});
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
 	it("rechecks the session after an async onPayload", async () => {
 		const now = Date.now();
 		const clock = vi.spyOn(Date, "now").mockReturnValue(now);

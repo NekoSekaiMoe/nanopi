@@ -59,6 +59,12 @@ function encodeRequest(
 	token: string,
 	options: SimpleStreamOptions,
 ): Buffer<ArrayBuffer> {
+	const toolChoice: unknown = options.toolChoice;
+	if (toolChoice !== undefined && toolChoice !== "auto" && toolChoice !== "none") {
+		throw new Error(
+			`Devin Connect does not support toolChoice ${JSON.stringify(toolChoice)}; expected "auto" or "none"`,
+		);
+	}
 	const tools = options.toolChoice === "none" ? [] : getCurrentTools(context.messages);
 	const prompt = getCurrentSystemPrompt(context.messages) || (tools.length ? "You are a helpful assistant." : "");
 	const level = model.thinkingLevelMap;
