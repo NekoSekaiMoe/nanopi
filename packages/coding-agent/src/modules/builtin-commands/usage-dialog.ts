@@ -1,15 +1,18 @@
 import { stripVTControlCharacters } from "node:util";
 import { clampScrollOffset, pageScrollOffset, Text, truncateToWidth } from "@nanopi/pi-tui";
-import type { ModuleCommandContext } from "../../core/modules/types.ts";
+import type { ModuleUIContext } from "../../core/modules/types.ts";
 import { formatKeyText } from "../../modes/interactive/components/keybinding-hints.ts";
 
 /** Show the report while it loads, in the same bottom-docked overlay as /context. */
 export async function showUsageDialog(
-	ctx: Pick<ModuleCommandContext, "ui" | "signal">,
+	ctx: { ui: Pick<ModuleUIContext, "custom">; signal: AbortSignal | undefined },
 	load: (signal: AbortSignal) => Promise<string>,
 ): Promise<void> {
+	const hostSignal = ctx.signal;
+	if (hostSignal?.aborted) return;
+
 	const controller = new AbortController();
-	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+	const signal = hostSignal ? AbortSignal.any([hostSignal, controller.signal]) : controller.signal;
 	try {
 		await ctx.ui.custom<void>(
 			(tui, theme, keybindings, done) => {
@@ -19,9 +22,15 @@ export async function showUsageDialog(
 					report.setText(stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
 					tui.requestRender();
 				};
-				void load(signal).then(setReport, (error) => {
-					setReport(`Could not check usage: ${error instanceof Error ? error.message : String(error)}`);
-				});
+				// A queued factory can run after its host signal has aborted.
+				if (signal.aborted) {
+					done();
+				} else {
+					hostSignal?.addEventListener("abort", () => done(), { once: true, signal: controller.signal });
+					void load(signal).then(setReport, (error) => {
+						setReport(`Could not check usage: ${error instanceof Error ? error.message : String(error)}`);
+					});
+				}
 
 				let offset = 0;
 				let pageRows = 1;

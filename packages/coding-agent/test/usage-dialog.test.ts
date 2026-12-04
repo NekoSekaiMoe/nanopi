@@ -1,9 +1,12 @@
-import { TuiMainScreen } from "@nanopi/pi-tui";
+import { setImmediate } from "node:timers/promises";
+import { Text, TuiMainScreen } from "@nanopi/pi-tui";
 import { expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { ModuleApi, ModuleCommandContext, ModuleUIContext } from "../src/core/modules/types.ts";
-import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
+import { createDialogQueue } from "../src/modes/interactive/extension-dialog-queue.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { registerUsage } from "../src/modules/builtin-commands/usage.ts";
 import { showUsageDialog } from "../src/modules/builtin-commands/usage-dialog.ts";
 
@@ -12,24 +15,16 @@ initTheme();
 function terminalContext(columns: number, rows: number, keybindings = new KeybindingsManager()) {
 	const terminal = new VirtualTerminal(columns, rows);
 	const tui = new TuiMainScreen(terminal);
-	const custom: ModuleUIContext["custom"] = (factory, options) =>
-		new Promise((resolve, reject) => {
-			expect(options?.overlay).toBe(true);
-			const overlayOptions = options?.overlayOptions;
-			let close: (() => void) | undefined;
-			void Promise.resolve(
-				factory(tui, theme, keybindings, (value) => {
-					close?.();
-					resolve(value);
-				}),
-			).then((component) => {
-				const overlay = tui.showOverlay(
-					component,
-					typeof overlayOptions === "function" ? overlayOptions() : overlayOptions,
-				);
-				close = () => overlay.hide();
-			}, reject);
-		});
+	const enqueueDialog = createDialogQueue();
+	const { showExtensionCustom } = InteractiveMode.prototype as unknown as {
+		showExtensionCustom: ModuleUIContext["custom"];
+	};
+	const showCustom = showExtensionCustom.bind({
+		editor: { getText: () => "" },
+		keybindings,
+		ui: tui,
+	});
+	const custom: ModuleUIContext["custom"] = (factory, options) => enqueueDialog(() => showCustom(factory, options));
 	const ui = { custom, notify: vi.fn<ModuleUIContext["notify"]>() };
 	tui.start();
 	return { terminal, tui, ui };
@@ -84,7 +79,7 @@ it("shows loading immediately and aborts the report when the dialog is closed", 
 	const report = Promise.withResolvers<string>();
 	let requestSignal: AbortSignal | undefined;
 	try {
-		const command = showUsageDialog({ ui } as unknown as Pick<ModuleCommandContext, "ui" | "signal">, (signal) => {
+		const command = showUsageDialog({ ui, signal: undefined }, (signal) => {
 			requestSignal = signal;
 			return report.promise;
 		});
@@ -99,4 +94,59 @@ it("shows loading immediately and aborts the report when the dialog is closed", 
 	} finally {
 		tui.stop();
 	}
+});
+
+// PR #73: a host abort must settle the dialog without user input or a quota response.
+it("closes only the usage overlay when the host aborts while loading", async () => {
+	const { terminal, tui, ui } = terminalContext(80, 24);
+	const host = new AbortController();
+	const report = Promise.withResolvers<string>();
+	const load = vi.fn((_signal: AbortSignal) => report.promise);
+	try {
+		const command = showUsageDialog({ ui, signal: host.signal }, load);
+		await terminal.waitForRender();
+		expect(terminal.getViewport().join("\n")).toContain("Checking subscription quotas");
+		const other = tui.showOverlay(new Text("Other overlay", 0, 0));
+
+		host.abort();
+
+		await expect(Promise.race([command, setImmediate("still open")])).resolves.toBeUndefined();
+		expect(load.mock.calls[0]?.[0].aborted).toBe(true);
+		expect(other.isFocused()).toBe(true);
+		other.hide();
+		expect(tui.hasOverlay()).toBe(false);
+	} finally {
+		tui.stop();
+	}
+});
+
+it("skips the usage overlay if the host aborts before its queued factory runs", async () => {
+	const { tui, ui } = terminalContext(80, 24);
+	const host = new AbortController();
+	const load = vi.fn(async () => "unused report");
+	try {
+		const other = tui.showOverlay(new Text("Other overlay", 0, 0));
+		const command = showUsageDialog({ ui, signal: host.signal }, load);
+		host.abort();
+
+		await expect(Promise.race([command, setImmediate("still open")])).resolves.toBeUndefined();
+		expect(load).not.toHaveBeenCalled();
+		expect(other.isFocused()).toBe(true);
+		other.hide();
+		expect(tui.hasOverlay()).toBe(false);
+	} finally {
+		tui.stop();
+	}
+});
+
+it("does not queue a usage overlay for an already aborted host signal", async () => {
+	const custom = vi.fn(() => {
+		throw new Error("the host should not be called");
+	});
+	const load = vi.fn(async () => "unused report");
+
+	await showUsageDialog({ ui: { custom }, signal: AbortSignal.abort() }, load);
+
+	expect(custom).not.toHaveBeenCalled();
+	expect(load).not.toHaveBeenCalled();
 });

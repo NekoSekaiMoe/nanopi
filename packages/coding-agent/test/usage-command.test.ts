@@ -8,6 +8,7 @@ import {
 	type UsageCheckContext,
 } from "../src/modules/builtin-commands/usage-checks.ts";
 
+const CHATGPT_USAGE_STATUS = "login stored; view usage at https://chatgpt.com/settings/usage";
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_ACCOUNT_ID = "codex-account-id";
 const CODEX_ACCESS_TOKEN = `header.${Buffer.from(
@@ -90,7 +91,8 @@ describe("runUsageChecks", () => {
 				},
 			},
 		);
-		const [grok, , codex, anthropic] = await runUsageChecks(ctx);
+		const [grok, chatgpt, codex, anthropic] = await runUsageChecks(ctx);
+		expect(formatUsageReport([chatgpt])).toBe("Sign in with ChatGPT: not signed in");
 		strictEqual(grok.windows.length, 2);
 		strictEqual(grok.windows[0].usedPercent, 20);
 		strictEqual(grok.windows[1].usedPercent, 20);
@@ -107,12 +109,14 @@ describe("runUsageChecks", () => {
 		expect(ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalledWith("openai");
 	});
 
+	// PR #73: the ChatGPT settings link and the Codex login hint have independent conditions.
 	it.each([
+		["no credentials", {}, [], "not signed in"],
 		[
 			"Sign in with ChatGPT",
 			{ openai: { source: "OAuth", auth: { apiKey: "chatgpt-token" } } },
 			[{ providerId: "openai", type: "oauth" }],
-			"login stored; view usage at https://chatgpt.com/settings/usage",
+			CHATGPT_USAGE_STATUS,
 		],
 		[
 			"an OpenAI API key",
@@ -126,14 +130,28 @@ describe("runUsageChecks", () => {
 			[],
 			"not signed in",
 		],
-	] as const)("does not request Codex usage with only %s", async (_title, auth, stored, chatgptStatus) => {
+	] as const)("does not request Codex usage with %s", async (_title, auth, stored, chatgptStatus) => {
 		const ctx = context(auth, {}, stored);
 		const [, chatgpt, codex] = await runUsageChecks(ctx);
 		strictEqual(codex.windows.length, 0);
 		const report = formatUsageReport([chatgpt, codex]);
-		expect(report).toContain(`Sign in with ChatGPT: ${chatgptStatus}\nOpenAI Codex: not signed in`);
+		expect(report).toBe(
+			`Sign in with ChatGPT: ${chatgptStatus}\nOpenAI Codex: not signed in; run nanopi auth login --provider openai-codex`,
+		);
 		expect(ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalledWith("openai");
 		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
+	});
+
+	it("links to the saved ChatGPT login's Usage settings even when Codex usage is available", async () => {
+		const ctx = context(
+			{ "openai-codex": { source: "OAuth", auth: { apiKey: CODEX_ACCESS_TOKEN } } },
+			{ [CODEX_USAGE_URL]: { rate_limit: { primary_window: { used_percent: 10 } } } },
+			[{ providerId: "openai", type: "oauth" }],
+		);
+		const [, chatgpt, codex] = await runUsageChecks(ctx);
+		expect(formatUsageReport([chatgpt, codex])).toBe(
+			`Sign in with ChatGPT: ${CHATGPT_USAGE_STATUS}\nOpenAI Codex\n  5h: 10% used`,
+		);
 	});
 
 	it("does not request Codex usage without a Codex account ID", async () => {
