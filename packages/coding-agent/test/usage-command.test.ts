@@ -1,5 +1,5 @@
 import { strictEqual } from "node:assert";
-import type { AuthResult } from "@nanopi/pi-ai";
+import type { AuthResult, CredentialInfo } from "@nanopi/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelRegistry } from "../src/core/model-registry.ts";
 import {
@@ -14,9 +14,14 @@ const CODEX_ACCESS_TOKEN = `header.${Buffer.from(
 	JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: CODEX_ACCOUNT_ID } }),
 ).toString("base64url")}.signature`;
 
-function context(auth: Record<string, AuthResult | undefined>, responses: Record<string, unknown>) {
+function context(
+	auth: Record<string, AuthResult | undefined>,
+	responses: Record<string, unknown>,
+	stored: readonly CredentialInfo[] = [],
+) {
 	const modelRegistry = {
 		getProviderAuth: vi.fn(async (provider: string) => auth[provider]),
+		listCredentials: vi.fn(async () => stored),
 	} as unknown as ModelRegistry;
 	return {
 		modelRegistry,
@@ -85,7 +90,7 @@ describe("runUsageChecks", () => {
 				},
 			},
 		);
-		const [grok, codex, anthropic] = await runUsageChecks(ctx);
+		const [grok, , codex, anthropic] = await runUsageChecks(ctx);
 		strictEqual(grok.windows.length, 2);
 		strictEqual(grok.windows[0].usedPercent, 20);
 		strictEqual(grok.windows[1].usedPercent, 20);
@@ -103,24 +108,37 @@ describe("runUsageChecks", () => {
 	});
 
 	it.each([
-		["Sign in with ChatGPT", { openai: { source: "OAuth", auth: { apiKey: "chatgpt-token" } } }],
-		["an OpenAI API key", { openai: { source: "OPENAI_API_KEY", auth: { apiKey: "openai-api-key" } } }],
+		[
+			"Sign in with ChatGPT",
+			{ openai: { source: "OAuth", auth: { apiKey: "chatgpt-token" } } },
+			[{ providerId: "openai", type: "oauth" }],
+			"login stored; view usage at https://chatgpt.com/settings/usage",
+		],
+		[
+			"an OpenAI API key",
+			{ openai: { source: "OPENAI_API_KEY", auth: { apiKey: "openai-api-key" } } },
+			[{ providerId: "openai", type: "api_key" }],
+			"not signed in",
+		],
 		[
 			"a key configured under openai-codex",
 			{ "openai-codex": { source: "configured API key", auth: { apiKey: CODEX_ACCESS_TOKEN } } },
+			[],
+			"not signed in",
 		],
-	] as const)("does not request Codex usage with only %s", async (_title, auth) => {
-		const ctx = context(auth, {});
-		const [, codex] = await runUsageChecks(ctx);
+	] as const)("does not request Codex usage with only %s", async (_title, auth, stored, chatgptStatus) => {
+		const ctx = context(auth, {}, stored);
+		const [, chatgpt, codex] = await runUsageChecks(ctx);
 		strictEqual(codex.windows.length, 0);
-		expect(codex.error).toContain("https://chatgpt.com/settings/usage");
+		const report = formatUsageReport([chatgpt, codex]);
+		expect(report).toContain(`Sign in with ChatGPT: ${chatgptStatus}\nOpenAI Codex: not signed in`);
 		expect(ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalledWith("openai");
 		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
 	});
 
 	it("does not request Codex usage without a Codex account ID", async () => {
 		const ctx = context({ "openai-codex": { source: "OAuth", auth: { apiKey: "header.e30.signature" } } }, {});
-		const [, codex] = await runUsageChecks(ctx);
+		const [, , codex] = await runUsageChecks(ctx);
 		strictEqual(codex.windows.length, 0);
 		expect(codex.error).toContain("no ChatGPT account ID");
 		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());

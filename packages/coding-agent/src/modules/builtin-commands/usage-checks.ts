@@ -257,6 +257,22 @@ async function checkGrokBuild(ctx: UsageCheckContext): Promise<UsageCheckResult>
 	}
 }
 
+async function checkChatGPTLogin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
+	const base = { provider: "openai", label: "Sign in with ChatGPT", windows: [] };
+	try {
+		// Only inspect saved login metadata; this OAuth grant does not expose quota.
+		const credentials = await ctx.modelRegistry.listCredentials({ signal: ctx.signal });
+		return {
+			...base,
+			detail: credentials.some(({ providerId, type }) => providerId === base.provider && type === "oauth")
+				? "login stored; view usage at https://chatgpt.com/settings/usage"
+				: "not signed in",
+		};
+	} catch (error) {
+		return { ...base, error: errorMessage(error) };
+	}
+}
+
 async function checkOpenAICodex(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 	const base = { provider: "openai-codex", label: "OpenAI Codex" };
 	try {
@@ -264,11 +280,7 @@ async function checkOpenAICodex(ctx: UsageCheckContext): Promise<UsageCheckResul
 		const auth = await ctx.modelRegistry.getProviderAuth(base.provider);
 		const token = auth?.source === "OAuth" ? auth.auth.apiKey?.trim() : undefined;
 		if (!token) {
-			return unavailable(
-				base.provider,
-				base.label,
-				"Codex OAuth login not configured; for Sign in with ChatGPT see https://chatgpt.com/settings/usage",
-			);
+			return unavailable(base.provider, base.label, "not signed in; run nanopi auth login --provider openai-codex");
 		}
 		const accountId = getOpenAICodexAccountId(token);
 		if (!accountId) {
@@ -558,6 +570,7 @@ async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 
 export const usageChecks = [
 	checkGrokBuild,
+	checkChatGPTLogin,
 	checkOpenAICodex,
 	checkAnthropic,
 	checkOpenCodeGo,
@@ -573,7 +586,7 @@ export function formatUsageReport(results: readonly UsageCheckResult[]): string 
 	const lines: string[] = [];
 	for (const result of results) {
 		if (result.windows.length === 0) {
-			lines.push(`${result.label}: ${result.error ?? "unavailable"}`);
+			lines.push(`${result.label}: ${result.error ?? result.detail ?? "unavailable"}`);
 			continue;
 		}
 		lines.push(

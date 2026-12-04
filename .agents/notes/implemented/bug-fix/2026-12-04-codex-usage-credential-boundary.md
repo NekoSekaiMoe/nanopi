@@ -12,7 +12,9 @@ Status: implemented
 
 `checkOpenAICodex` 只解析 `openai-codex` 的 OAuth 凭据，经现有 registry 刷新后，用同一 access token
 里的 ChatGPT 账号 ID 填 `ChatGPT-Account-Id`。账号 ID 解析与 Codex OAuth 登录共享，不另读 `auth.json`。
-缺少 Codex OAuth 时不查询，提示到 ChatGPT 的用量设置查看；缺少账号 ID 时提示重新授权 Codex。
+缺少 Codex OAuth 时提示单独授权 Codex，缺少账号 ID 时提示重新授权。
+`checkChatGPTLogin` 仅从 registry 读取保存的凭据类型，单独显示 Sign in with ChatGPT 状态并提示到网页看额度。
+这条状态行不解析或刷新 token，不把另一账号或工作区的 Codex 用量归到 ChatGPT 登录上。
 
 ## Alternatives considered
 
