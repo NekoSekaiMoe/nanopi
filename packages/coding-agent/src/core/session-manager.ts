@@ -906,6 +906,7 @@ export class SessionManager {
 			const spans = writeSessionEntries(this.sessionFile, [...this.fileEntries, entry]);
 			this.fileMessages = new SessionFileMessages(this.sessionFile, spans);
 			this.flushed = true;
+			this._deferInactiveMessages(true);
 		} else {
 			const line = `${JSON.stringify(entry)}\n`;
 			const offset = entry.type === "message" ? statSync(this.sessionFile).size : 0;
