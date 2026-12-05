@@ -96,6 +96,7 @@ const usage = {
 
 describe("nanopi-messages", () => {
 	it("streams text and tool calls and resolves the terminal message", async () => {
+		const reportedUsage = { ...usage, cacheReported: true, cacheUnknown: 0 };
 		const { baseUrl, requests } = await startServer({
 			events: [
 				{ type: "start" },
@@ -114,7 +115,7 @@ describe("nanopi-messages", () => {
 				{
 					type: "done",
 					reason: "toolUse",
-					usage,
+					usage: reportedUsage,
 					responseId: "resp_1",
 					providerThinkingLevel: "high",
 				},
@@ -141,7 +142,7 @@ describe("nanopi-messages", () => {
 
 		expect(partialStopReasons[0]).toBe("pending");
 		expect(message.stopReason).toBe("toolUse");
-		expect(message.usage).toEqual(usage);
+		expect(message.usage).toStrictEqual(reportedUsage);
 		expect(message.responseId).toBe("resp_1");
 		expect(message.providerThinkingLevel).toBe("high");
 		expect(message.model).toBe("auto");
@@ -255,6 +256,7 @@ describe("nanopi-messages", () => {
 
 		expect(received).toEqual(wireEvents);
 		expect(eventModels).toEqual(wireEvents.map(() => model));
+		expect(message.usage).toStrictEqual(usage);
 		expect(message.stopReason).toBe("stop");
 		expect(message.responseId).toBe("resp_1");
 		expect(message.content).toEqual([{ type: "text", text: "Hello", textSignature: undefined }]);
@@ -300,8 +302,12 @@ describe("nanopi-messages", () => {
 	});
 
 	it("propagates server-sent error events", async () => {
+		const unreportedUsage = { ...usage, cacheReported: false, cacheUnknown: usage.input };
 		const { baseUrl } = await startServer({
-			events: [{ type: "start" }, { type: "error", reason: "error", usage, errorMessage: "Upstream failed" }],
+			events: [
+				{ type: "start" },
+				{ type: "error", reason: "error", usage: unreportedUsage, errorMessage: "Upstream failed" },
+			],
 		});
 		const model = createModel(baseUrl);
 
@@ -309,7 +315,7 @@ describe("nanopi-messages", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toBe("Upstream failed");
-		expect(message.usage).toEqual(usage);
+		expect(message.usage).toStrictEqual(unreportedUsage);
 	});
 
 	it("errors when no API key is provided", async () => {

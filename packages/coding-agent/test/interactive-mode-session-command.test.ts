@@ -1,0 +1,95 @@
+import type { Usage } from "@nanopi/pi-ai";
+import { Container } from "@nanopi/pi-tui";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { AgentSession } from "../src/core/agent-session.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
+
+const unreported: Usage = {
+	input: 50,
+	output: 10,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 60,
+	cost: { input: 0.375, output: 0.125, cacheRead: 0, cacheWrite: 0, total: 0.5 },
+};
+
+function renderSessionCommand(usage: Usage, warmingUsage?: Usage): string {
+	const model = { provider: "anthropic", id: "test-model" };
+	const sessionManager = SessionManager.inMemory();
+	sessionManager.appendMessage({
+		role: "assistant",
+		api: "anthropic-messages",
+		provider: model.provider,
+		model: model.id,
+		content: [],
+		stopReason: "stop",
+		timestamp: 1,
+		usage,
+	});
+	if (warmingUsage) sessionManager.appendUsage("cache_warm", model.provider, model.id, warmingUsage);
+
+	const context = {
+		session: {
+			getSessionStats: AgentSession.prototype.getSessionStats,
+			sessionManager,
+			sessionId: sessionManager.getSessionId(),
+			sessionFile: undefined,
+			getContextUsage: () => undefined,
+			model,
+			modelRuntime: { getModel: () => undefined },
+		},
+		sessionManager,
+		settingsManager: { getCacheWarmingMode: () => "off" },
+		chatContainer: new Container(),
+		ui: { requestRender: vi.fn() },
+	};
+	const prototype = InteractiveMode.prototype as unknown as { handleSessionCommand(this: typeof context): void };
+	prototype.handleSessionCommand.call(context);
+	return context.chatContainer
+		.render(80)
+		.map((line) => stripAnsi(line).trim())
+		.join("\n");
+}
+
+describe("InteractiveMode /session", () => {
+	beforeAll(() => initTheme());
+
+	it("excludes unreported tokens from the cache split, not billed Input or Cost", () => {
+		const output = renderSessionCommand(unreported, {
+			input: 80,
+			output: 10,
+			cacheRead: 300,
+			cacheWrite: 20,
+			cacheReported: true,
+			totalTokens: 410,
+			cost: { input: 0.5, output: 0.125, cacheRead: 0.375, cacheWrite: 0.25, total: 1.25 },
+		});
+		expect(output).toContain(
+			[
+				"Tokens",
+				"Input: 450",
+				"Cached: 300 (75.0%)",
+				"Uncached: 100 (20 written to cache)",
+				"Cache not reported: 50",
+				"Output: 20",
+				"Total: 470",
+			].join("\n"),
+		);
+		expect(output).toContain("Cost\nTotal: $1.750");
+	});
+
+	it("shows a 0.0% hit rate when zero cache reads were reported", () => {
+		const output = renderSessionCommand({ ...unreported, cacheReported: true });
+		expect(output).toContain("Tokens\nInput: 50\nCached: 0 (0.0%)\nUncached: 50\nOutput: 10\nTotal: 60");
+		expect(output).toContain("Cost\nTotal: $0.500");
+	});
+
+	it("does not show a cache split when only unreported prompt tokens were billed", () => {
+		const output = renderSessionCommand(unreported);
+		expect(output).toContain("Tokens\nInput: 50\nCache not reported: 50\nOutput: 10\nTotal: 60");
+		expect(output).toContain("Cost\nTotal: $0.500");
+	});
+});

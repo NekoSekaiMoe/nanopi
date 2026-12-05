@@ -104,8 +104,16 @@ describe("Anthropic 1h cache write cost", () => {
 			client: createFakeAnthropicClient(response),
 		}).result();
 
-		expect(result.usage.cacheWrite).toBe(6535);
-		expect(result.usage.cacheWrite1h).toBe(6535);
+		expect(result.usage).toMatchObject({
+			input: 3,
+			output: 4,
+			cacheRead: 0,
+			cacheWrite: 6535,
+			cacheWrite1h: 6535,
+			cacheReported: true,
+			cacheUnknown: 0,
+			totalTokens: 6542,
+		});
 		expect(result.usage.cost.cacheWrite).toBeCloseTo((6535 * model.cost.input * 2) / 1_000_000, 10);
 	});
 

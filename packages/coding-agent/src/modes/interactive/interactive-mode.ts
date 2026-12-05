@@ -136,7 +136,13 @@ import type { SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+import {
+	addUsageToTotals,
+	createUsageTotals,
+	getKnownPromptTokens,
+	getSessionEntryUsage,
+	getUsageCostBreakdown,
+} from "../../core/usage-totals.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
@@ -6192,6 +6198,12 @@ export class InteractiveMode {
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries();
 		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
+		const usageTotals = createUsageTotals();
+		for (const entry of entries) {
+			const usage = getSessionEntryUsage(entry);
+			if (usage) addUsageToTotals(usageTotals, usage);
+		}
+		const knownPrompt = getKnownPromptTokens(usageTotals);
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
 		// resolves to a concrete responseModel). Usage without model attribution is
@@ -6216,19 +6228,19 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "Assistant:")} ${stats.assistantMessages}\n`;
 			info += `${theme.fg("dim", "Tools:")} ${stats.toolCalls} calls, ${stats.toolResults} results\n\n`;
 			info += `${theme.bold("Tokens")}\n`;
-			// "Input" is the full prompt volume. With cache activity, split it into
-			// cached (served from cache) vs uncached (everything else) - the only
-			// provider-independent split. Cache writes, where reported, are a detail
-			// of the uncached portion.
+			// "Input" includes all billed prompt tokens; the cache split excludes unreported input.
 			const { input, cacheRead, cacheWrite } = stats.tokens;
 			const promptTokens = input + cacheRead + cacheWrite;
 			info += `${theme.fg("dim", "Input:")} ${promptTokens.toLocaleString()}\n`;
-			if (promptTokens > 0 && (cacheRead > 0 || cacheWrite > 0)) {
-				const hitRate = theme.fg("dim", `(${((cacheRead / promptTokens) * 100).toFixed(1)}%)`);
+			if (knownPrompt > 0) {
+				const hitRate = theme.fg("dim", `(${((cacheRead / knownPrompt) * 100).toFixed(1)}%)`);
 				info += `  ${theme.fg("dim", "Cached:")} ${cacheRead.toLocaleString()} ${hitRate}\n`;
 				const written =
 					cacheWrite > 0 ? ` ${theme.fg("dim", `(${cacheWrite.toLocaleString()} written to cache)`)}` : "";
-				info += `  ${theme.fg("dim", "Uncached:")} ${(input + cacheWrite).toLocaleString()}${written}\n`;
+				info += `  ${theme.fg("dim", "Uncached:")} ${(knownPrompt - cacheRead).toLocaleString()}${written}\n`;
+			}
+			if (usageTotals.cacheUnknown > 0) {
+				info += `  ${theme.fg("dim", "Cache not reported:")} ${usageTotals.cacheUnknown.toLocaleString()}\n`;
 			}
 			info += `${theme.fg("dim", "Output:")} ${stats.tokens.output.toLocaleString()}\n`;
 			info += `${theme.fg("dim", "Total:")} ${stats.tokens.total.toLocaleString()}\n`;

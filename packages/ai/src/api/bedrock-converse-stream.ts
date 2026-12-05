@@ -705,10 +705,13 @@ function handleMetadata(
 	output: AssistantMessage,
 ): void {
 	if (event.usage) {
+		const cacheReadReported = typeof event.usage.cacheReadInputTokens === "number";
 		output.usage.input = event.usage.inputTokens || 0;
 		output.usage.output = event.usage.outputTokens || 0;
 		output.usage.cacheRead = event.usage.cacheReadInputTokens || 0;
 		output.usage.cacheWrite = event.usage.cacheWriteInputTokens || 0;
+		output.usage.cacheReported = cacheReadReported || typeof event.usage.cacheWriteInputTokens === "number";
+		output.usage.cacheUnknown = cacheReadReported ? 0 : output.usage.input;
 		output.usage.cacheWrite1h = event.usage.cacheDetails?.reduce(
 			(total, detail) => total + (detail.ttl === CacheTTL.ONE_HOUR ? (detail.inputTokens ?? 0) : 0),
 			0,

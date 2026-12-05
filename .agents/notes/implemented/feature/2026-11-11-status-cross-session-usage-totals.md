@@ -35,8 +35,8 @@ Usage totals:   1.2M tokens, $12.34 over 143 sessions (902 responses), cache hit
 
 ## 指标取舍
 
-- **tokens / cost / 缓存命中率**：算得准。`cacheRead / (input + cacheRead + cacheWrite)`。
-  没有任何文件上报缓存时输出 `cache not reported`，而不是一个会被误读成「全 miss」的 `0.0%`。
+- **tokens / cost / 缓存命中率**：账本保留全部计费用量；命中率只统计明确知道缓存状态的 token。
+  见[缓存统计区分未上报与零命中](../bug-fix/2026-12-05-distinguish-unreported-prompt-cache.md#decision)。
 - **cost 是历史价**：`usage.cost` 是写入当天按当时目录价算的，不是今天的报价。
 - **不给错误率**：JSONL 里没有「请求发起次数」，重试和失败请求大多不进会话文件。能算的只是
   「会话最后一条 assistant 消息 `stopReason === "error"` 的占比」，和用户理解的错误率不是一回事。

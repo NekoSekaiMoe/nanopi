@@ -19,6 +19,7 @@ import { formatMiB, type MemorySample, sampleMemory } from "../../core/memory-us
 import type { ModuleApi, ModuleCommandContext, ToolInfo } from "../../core/modules/types.ts";
 import { formatContextPath, getCompactExtensionLabels, type ResourceItem } from "../../core/resource-listing.ts";
 import { type UsageLedger, UsageLedgerIndex } from "../../core/usage-ledger.ts";
+import { getKnownPromptTokens } from "../../core/usage-totals.ts";
 import { formatTokens } from "./context.ts";
 import { type StatusDialogHandle, type StatusRow, type StatusSection, showStatusDialog } from "./status-dialog.ts";
 
@@ -52,10 +53,8 @@ function collectTokenTotals(ctx: ModuleCommandContext): TokenTotals {
 }
 
 /**
- * Usage totals row: the rolling total over every session file, not just this
- * one, because "what did this month cost" is a question `/session` cannot
- * answer. Cost is the sum of the per-response prices recorded at write time,
- * so it is a historical figure, not a quote at today's catalog price.
+ * Usage totals row: the total over every indexed session file, with no date
+ * filter. Cost sums the prices recorded at write time, not today's catalog prices.
  *
  * `pending` is set while a background pass is still walking the files, so the
  * row never presents a partial sum as the total.
@@ -70,11 +69,10 @@ export function formatUsageLedgerRow(ledger: UsageLedger | undefined, pending = 
 	const responses = totals.responses === 1 ? "1 response" : `${totals.responses} responses`;
 
 	let text = `${formatTokens(tokens)} tokens, $${totals.cost.toFixed(2)} over ${sessions} (${responses})`;
-	const promptTokens = totals.input + totals.cacheRead + totals.cacheWrite;
-	if (promptTokens > 0 && (totals.cacheRead > 0 || totals.cacheWrite > 0)) {
-		text += `, cache hit ${((totals.cacheRead / promptTokens) * 100).toFixed(1)}%`;
-	} else if (totals.responses > 0) {
-		// No provider reported cache activity. That is "unknown", not "always missed".
+	const knownPrompt = getKnownPromptTokens(totals);
+	if (knownPrompt > 0) {
+		text += `, cache hit ${((totals.cacheRead / knownPrompt) * 100).toFixed(1)}%`;
+	} else if (totals.cacheUnknown > 0 || totals.responses > 0) {
 		text += ", cache not reported";
 	}
 	return pending ? `${text} (indexing...)` : text;

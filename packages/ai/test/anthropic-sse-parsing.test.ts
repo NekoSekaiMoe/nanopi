@@ -169,6 +169,8 @@ describe("Anthropic raw SSE parsing", () => {
 
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("Connection error.: connect ECONNREFUSED 127.0.0.1:8080");
+		expect(result.usage.cacheReported).toBeUndefined();
+		expect(result.usage.cacheUnknown).toBeUndefined();
 	});
 
 	it("forwards parsed provider stream events in order", async () => {
@@ -337,6 +339,7 @@ describe("Anthropic raw SSE parsing", () => {
 
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("unsupported mid-output model fallback");
+		expect(result.usage).toMatchObject({ input: 1, cacheRead: 0, cacheReported: true, cacheUnknown: 0 });
 	});
 
 	it("forces streaming after an onPayload replacement", async () => {
@@ -745,33 +748,60 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(result.errorMessage).toBe("Provider stopped with: sensitive");
 	});
 
-	it("treats message_delta without usage as a no-op for usage accumulation", async () => {
-		const model = getModel("anthropic", "claude-haiku-4-5");
-		const context = normalizeContext({
-			messages: [{ role: "user", content: "Say hello.", timestamp: Date.now() }],
-		});
-		const response = createSseResponse(
-			minimalAnthropicEvents.map((event) =>
-				event.event === "message_delta"
-					? {
-							event: "message_delta",
-							data: JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
-						}
-					: event,
-			),
-		);
+	it.each([
+		["positive counters", { cache_read_input_tokens: 4, cache_creation_input_tokens: 3 }, 4, 3],
+		["omitted counters", {}, 0, 0],
+		["null counters", { cache_read_input_tokens: null, cache_creation_input_tokens: null }, 0, 0],
+		["explicit zeros", { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 0, 0],
+	] as const)(
+		"preserves initial usage with %s when message_delta omits usage",
+		async (_case, fields, cacheRead, cacheWrite) => {
+			const model = getModel("anthropic", "claude-haiku-4-5");
+			const context = normalizeContext({
+				messages: [{ role: "user", content: "Say hello.", timestamp: Date.now() }],
+			});
+			const response = createSseResponse(
+				minimalAnthropicEvents.map((event) => {
+					if (event.event === "message_start") {
+						return {
+							event: event.event,
+							data: JSON.stringify({
+								type: event.event,
+								message: { id: "msg_test", usage: { input_tokens: 12, output_tokens: 0, ...fields } },
+							}),
+						};
+					}
+					if (event.event === "message_delta") {
+						return {
+							event: event.event,
+							data: JSON.stringify({ type: event.event, delta: { stop_reason: "end_turn" } }),
+						};
+					}
+					return event;
+				}),
+			);
 
-		const stream = streamAnthropic(model, context, {
-			client: createFakeAnthropicClient(response),
-		});
-		const result = await stream.result();
+			const result = await streamAnthropic(model, context, { client: createFakeAnthropicClient(response) }).result();
 
-		expect(result.stopReason).toBe("stop");
-		expect(result.errorMessage).toBeUndefined();
-		expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
-		expect(result.usage.input).toBe(12);
-		expect(result.usage.totalTokens).toBe(12);
-	});
+			expect(result.stopReason).toBe("stop");
+			expect(result.errorMessage).toBeUndefined();
+			expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
+			expect(result.usage).toMatchObject({
+				input: 12,
+				output: 0,
+				cacheRead,
+				cacheWrite,
+				cacheReported: true,
+				cacheUnknown: 0,
+				totalTokens: 12 + cacheRead + cacheWrite,
+			});
+			const rates = model.cost;
+			expect(result.usage.cost.total).toBeCloseTo(
+				(12 * rates.input + cacheRead * rates.cacheRead + cacheWrite * rates.cacheWrite) / 1_000_000,
+				12,
+			);
+		},
+	);
 
 	it("ignores unknown SSE events after message_stop", async () => {
 		const model = getModel("anthropic", "claude-haiku-4-5");

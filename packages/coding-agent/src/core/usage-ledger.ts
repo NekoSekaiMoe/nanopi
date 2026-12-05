@@ -13,26 +13,20 @@ import { readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadEntriesFromFile } from "./session-manager.ts";
 import type { SessionEntry } from "./session-store.ts";
-import { addUsageToTotals, createUsageTotals, type UsageTotals } from "./usage-totals.ts";
+import { addUsageToTotals, createUsageTotals, getKnownPromptTokens, type UsageTotals } from "./usage-totals.ts";
 
 /** Session files parsed per batch; a parse is synchronous, so batches are what keep the TUI responsive. */
 const PARSE_BATCH_SIZE = 8;
 
 interface LedgerFileRecord {
 	totals: UsageTotals;
-	/** Assistant messages that reported usage: the denominator of the cache hit rate. */
+	/** Assistant messages with usage. */
 	responses: number;
 	models: Set<string>;
 }
 
-export interface UsageLedgerTotals {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	/** `usage.cost.total` as recorded when each response was written, i.e. the historical price. */
-	cost: number;
-	/** Files whose responses reported cache activity in either direction. */
+export interface UsageLedgerTotals extends UsageTotals {
+	/** Files with prompt tokens whose cache status is known. */
 	reportedCacheFiles: number;
 	/** Distinct `provider/model` pairs seen in any session. */
 	models: number;
@@ -49,11 +43,7 @@ export interface UsageLedger {
 
 function emptyTotals(): UsageLedgerTotals {
 	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		cost: 0,
+		...createUsageTotals(),
 		reportedCacheFiles: 0,
 		models: 0,
 		responses: 0,
@@ -205,9 +195,10 @@ export class UsageLedgerIndex {
 			totals.output += record.totals.output;
 			totals.cacheRead += record.totals.cacheRead;
 			totals.cacheWrite += record.totals.cacheWrite;
+			totals.cacheUnknown += record.totals.cacheUnknown;
 			totals.cost += record.totals.cost;
 			totals.responses += record.responses;
-			if (record.totals.cacheRead > 0 || record.totals.cacheWrite > 0) totals.reportedCacheFiles++;
+			if (getKnownPromptTokens(record.totals) > 0) totals.reportedCacheFiles++;
 			for (const model of record.models) models.add(model);
 		}
 		totals.models = models.size;
