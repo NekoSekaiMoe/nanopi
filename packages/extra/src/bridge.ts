@@ -49,15 +49,15 @@ export class ExtraBridge {
 	/** Structured-input channel for webui sessions (see ask-broker.ts). */
 	readonly asks = new AskBroker();
 
-	private extensionHooks: BridgeExtensionHooks | undefined;
-	private bridgeCwd: string | undefined;
-	private judgeContext: BridgeJudgeContext | undefined;
+	private binding: { hooks: BridgeExtensionHooks; cwd: string; judge: BridgeJudgeContext } | undefined;
 
-	/** Called by the extension when its session starts (webui mode included). */
-	bindSession(hooks: BridgeExtensionHooks, cwd: string, judge: BridgeJudgeContext): void {
-		this.extensionHooks = hooks;
-		this.bridgeCwd = cwd;
-		this.judgeContext = judge;
+	/** Bind live session actions until this session shuts down or another one replaces it. */
+	bindSession(hooks: BridgeExtensionHooks, cwd: string, judge: BridgeJudgeContext): () => void {
+		const binding = { hooks, cwd, judge };
+		this.binding = binding;
+		return () => {
+			if (this.binding === binding) this.binding = undefined;
+		};
 	}
 
 	/** Called by the webui server once at startup. */
@@ -70,19 +70,18 @@ export class ExtraBridge {
 	 * Validate and switch the run mode (webui /approval_mode, /extra/mode, and the
 	 * `approval_mode` field of /chat).
 	 *
-	 * The engine notifies the extension, which narrows the tool set for minimal,
-	 * and the explicit call covers a bridge used before its session bound its
-	 * hooks. Leaving minimal goes through the hooks' own exit first: `setMode`
-	 * drops the restore point before it emits.
+	 * The engine notifies live extensions when there is a mode change. Leaving
+	 * minimal goes through the bound session's exit first: `setMode` drops the
+	 * restore point before it emits.
 	 */
 	setMode(value: unknown): { ok: true; mode: RunMode } | { ok: false; error: string } {
 		if (!isRunMode(value)) return { ok: false, error: `invalid run mode: ${String(value)}` };
-		if (this.extensionHooks?.leaveMinimalMode && this.engine.mode === "minimal" && value !== "minimal") {
-			this.extensionHooks.leaveMinimalMode("webui");
+		if (this.engine.mode === "minimal" && value !== "minimal") {
+			this.binding?.hooks.leaveMinimalMode?.("webui");
 		}
 		const changed = this.engine.mode !== value;
 		this.engine.setMode(value, "webui");
-		if (changed) this.extensionHooks?.applyModeToolSet();
+		if (changed) this.binding?.hooks.applyModeToolSet();
 		return { ok: true, mode: value };
 	}
 
@@ -100,7 +99,7 @@ export class ExtraBridge {
 	 * substitutes `{}` for the bridge, so the method is absent rather than inert.
 	 */
 	continueSuggestion?(): string | undefined {
-		return this.extensionHooks?.continueSuggestion?.();
+		return this.binding?.hooks.continueSuggestion?.();
 	}
 
 	/**
@@ -117,7 +116,7 @@ export class ExtraBridge {
 	}
 
 	settings(): ResolvedExtraSettings {
-		return loadExtraSettings(this.bridgeCwd ?? process.cwd());
+		return loadExtraSettings(this.binding?.cwd ?? process.cwd());
 	}
 
 	updateSettings(patch: ExtraSettingsPatch): ReturnType<typeof saveExtraSettings> {
@@ -125,20 +124,21 @@ export class ExtraBridge {
 	}
 
 	subsystemStatus(): SubsystemStatus[] {
-		return this.extensionHooks?.subsystemStatus() ?? [];
+		return this.binding?.hooks.subsystemStatus() ?? [];
 	}
 
 	/** Toggle a subsystem: persist the extra switch and apply the in-session tool effect. */
 	setSubsystem(key: SubsystemKey, enabled: boolean): SubsystemStatus[] {
 		saveExtraSettings({ subsystems: { [key]: enabled } });
-		this.extensionHooks?.applySubsystem(key, enabled);
+		this.binding?.hooks.applySubsystem(key, enabled);
 		return this.subsystemStatus();
 	}
 
 	/** Judge a gated call with the bound session model (webui-mode AI decisions). */
 	judge(info: Parameters<typeof judgeWithModel>[0]): ReturnType<typeof judgeWithModel> {
-		return judgeWithModel(info, this.judgeContext?.model, this.judgeContext?.registry, {
-			cwd: this.judgeContext?.cwd ?? this.bridgeCwd,
+		const binding = this.binding;
+		return judgeWithModel(info, binding?.judge.model, binding?.judge.registry, {
+			cwd: binding?.judge.cwd ?? binding?.cwd,
 		});
 	}
 }

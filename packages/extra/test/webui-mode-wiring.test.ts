@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AskBrokerEvent, AskBrokerQuestion } from "../src/ask-broker.ts";
 import { ExtraBridge, extraBridge } from "../src/bridge.ts";
 import { createExtraExtension } from "../src/extension.ts";
@@ -23,6 +23,7 @@ let modeStatus: string | undefined;
 
 let home = "";
 let previousAgentDir: string | undefined;
+const openSessions = new Set<() => void>();
 
 beforeEach(() => {
 	previousAgentDir = process.env.NANOPI_CODING_AGENT_DIR;
@@ -32,6 +33,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
+	for (const shutdown of openSessions) shutdown();
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
 	extraBridge.asks.cancelAll();
@@ -41,6 +44,7 @@ afterEach(() => {
 /** The engine is a process singleton: leave no mode or minimal snapshot behind. */
 function resetEngine(): void {
 	modeEngine.setMode("standard");
+	modeEngine.setYolo(false);
 	modeEngine.setPreMinimalTools(undefined);
 	modeStatus = undefined;
 }
@@ -48,21 +52,36 @@ function resetEngine(): void {
 function fakeApi(flags: Record<string, boolean | string> = {}): {
 	api: ExtraExtensionAPI;
 	active: () => string[];
-	start: (mode: string, reason?: "startup" | "new") => void;
+	start: (mode: string, reason?: "startup" | "new" | "reload") => void;
+	shutdown: () => void;
 	has: (name: string) => boolean;
 	run: (name: string, args?: string) => Promise<string | undefined>;
 	status: () => string | undefined;
 	handlers: () => Map<string, (event: unknown, ctx: ExtraExtensionContext) => unknown>;
 } {
 	let active = [...TOOLS];
+	let sessionContext: ExtraExtensionContext | undefined;
 	const handlers = new Map<string, (event: unknown, ctx: ExtraExtensionContext) => unknown>();
+	const shutdown = () => {
+		if (!sessionContext) return;
+		const ctx = sessionContext;
+		sessionContext = undefined;
+		openSessions.delete(shutdown);
+		void handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "unload" }, ctx);
+	};
 	const api = {
 		registerFlag: () => undefined,
 		registerCommand: (name: string, options: { handler: (args: string, ctx: ExtraExtensionContext) => unknown }) => {
 			handlers.set(`command:${name}`, options.handler as (event: unknown, ctx: ExtraExtensionContext) => unknown);
 		},
 		on: (event: string, handler: (payload: unknown, ctx: ExtraExtensionContext) => unknown) => {
-			handlers.set(event, handler);
+			handlers.set(event, (payload, ctx) => {
+				if (event === "session_start") {
+					sessionContext = ctx;
+					openSessions.add(shutdown);
+				}
+				return handler(payload, ctx);
+			});
 		},
 		registerProvider: () => undefined,
 		sendUserMessage: () => undefined,
@@ -76,6 +95,7 @@ function fakeApi(flags: Record<string, boolean | string> = {}): {
 	const notes: string[] = [];
 	return {
 		api,
+		shutdown,
 		active: () => active,
 		has: (name) => handlers.has(`command:${name}`),
 		handlers: () => handlers,
@@ -122,6 +142,58 @@ function fakeApi(flags: Record<string, boolean | string> = {}): {
 		},
 	};
 }
+
+describe("extra runtime lifecycle", () => {
+	test("starts with --yolo while another registered factory is still unbound", () => {
+		const unbound = fakeApi();
+		const actions = vi.spyOn(unbound.api, "getAllTools").mockImplementation(() => {
+			throw new Error("Module runtime not initialized");
+		});
+		createExtraExtension(unbound.api);
+		const live = fakeApi({ yolo: true });
+		createExtraExtension(live.api);
+
+		expect(() => live.start("tui")).not.toThrow();
+		expect(modeEngine.yolo).toBe(true);
+		expect(actions).not.toHaveBeenCalled();
+	});
+
+	test("runs /plan after unload without calling the old runtime or clearing the new bridge", async () => {
+		const old = fakeApi();
+		createExtraExtension(old.api);
+		old.start("tui");
+		const live = fakeApi();
+		const send = vi.spyOn(live.api, "sendUserMessage");
+		createExtraExtension(live.api);
+		live.start("tui");
+		old.shutdown();
+		const actions = vi.spyOn(old.api, "getAllTools").mockImplementation(() => {
+			throw new Error("Module runtime not initialized");
+		});
+
+		await expect(live.run("plan", "Inspect mode switching")).resolves.toBeUndefined();
+		expect(modeEngine.mode).toBe("plan");
+		expect(send).toHaveBeenCalledWith("Inspect mode switching");
+		expect(extraBridge.subsystemStatus().length).toBeGreaterThan(0);
+		expect(actions).not.toHaveBeenCalled();
+		live.shutdown();
+		expect(extraBridge.subsystemStatus()).toEqual([]);
+	});
+
+	test("rebinds once after shutdown and reload", () => {
+		const fake = fakeApi();
+		createExtraExtension(fake.api);
+		fake.start("tui");
+		fake.shutdown();
+		fake.start("tui", "reload");
+		fake.start("tui", "reload");
+		const getTools = vi.spyOn(fake.api, "getAllTools");
+
+		modeEngine.setMode("minimal");
+		expect(fake.active()).toEqual(["bash"]);
+		expect(getTools).toHaveBeenCalledTimes(1);
+	});
+});
 
 describe("webui mode switching", () => {
 	test("a mode switched from the webui narrows the active tools", () => {

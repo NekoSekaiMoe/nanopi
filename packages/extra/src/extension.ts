@@ -538,6 +538,8 @@ function assistantMessageAskedUser(content: unknown): boolean {
 export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	const engine = modeEngine;
 	let sessionCtx: ExtraExtensionContext | undefined;
+	let unsubscribeModeChange: (() => void) | undefined;
+	let unbindBridge: (() => void) | undefined;
 	let gate: PermissionGate | undefined;
 	/** /plan runs settle into the exit-confirmation flow. */
 	let planIntroActive = false;
@@ -622,7 +624,6 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		const shellMode = sessionCtx.ui.getEditorText().trimStart().startsWith("!");
 		sessionCtx.ui.setStatus("mode", shellMode ? shellLabel(theme) : modeBadgeText(engine, theme));
 	}
-	engine.subscribe(() => onModeChange());
 
 	// --- Shell sandbox (registered as a bash backend, inert until activated) ---
 	const SANDBOX_BACKEND_ID = "sandbox";
@@ -1142,6 +1143,9 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	// --- Session lifecycle ---
 	nanopi.on("session_start", (event, ctx) => {
 		sessionCtx = ctx;
+		// Pre-trust factories can run without ever binding a runtime. Only a live
+		// session may react to process-wide changes by calling tool or UI actions.
+		unsubscribeModeChange ??= engine.subscribe(onModeChange);
 		engine.setYolo(nanopi.getFlag("yolo") === true);
 		if (event.reason !== "reload") {
 			// New sessions pick up the configured default mode. The webui is the
@@ -1221,7 +1225,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			applyModeStatus();
 		}
-		extraBridge.bindSession(
+		unbindBridge?.();
+		unbindBridge = extraBridge.bindSession(
 			{
 				subsystemStatus: () => subsystemStatus(),
 				applySubsystem: (key, enabled) => applySubsystem(key, enabled),
@@ -1239,9 +1244,14 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	});
 
 	nanopi.on("session_shutdown", () => {
+		unsubscribeModeChange?.();
+		unsubscribeModeChange = undefined;
+		unbindBridge?.();
+		unbindBridge = undefined;
 		extraBridge.permissions.cancelAll();
 		extraBridge.asks.cancelAll();
 		forgetExplainedCalls();
+		sessionCtx = undefined;
 		planIntroActive = false;
 	});
 

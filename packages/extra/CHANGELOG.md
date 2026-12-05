@@ -5,6 +5,7 @@
 ### Fixed
 
 - “Let the AI decide” now sends its permission rules as a system prompt
+- Starting with `--yolo` or using `/plan` no longer calls actions on an uninitialized or unloaded `extra` module
 
 ## [20261128]
 
