@@ -227,7 +227,8 @@ describe("webui permission card", () => {
 		await turn.done;
 		// Nothing was refused: the model got the tool result and answered.
 		expect(turn.events.some((event) => event.type === "tool_result" && event.success === true)).toBe(true);
-		expect(turn.events.at(-1)?.type).toBe("done");
+		// The stream can send a session usage snapshot after the turn completes.
+		expect(turn.events.findLast((event) => event.type !== "session_usage")?.type).toBe("done");
 	}, 40_000);
 
 	it("keeps the card up across an explanation and runs the call after it", async () => {
