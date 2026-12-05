@@ -8,8 +8,9 @@ function createSseResponse(events: Array<{ event: string; data: string }>): Resp
 	return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-function createFakeAnthropicClient(response: Response): Anthropic {
+function createFakeAnthropicClient(response: Response, baseURL = "https://api.anthropic.com"): Anthropic {
 	return {
+		baseURL,
 		beta: { messages: { create: () => ({ asResponse: async () => response }) } },
 	} as unknown as Anthropic;
 }
@@ -101,7 +102,7 @@ describe("Anthropic 1h cache write cost", () => {
 			{ event: "message_stop", data: JSON.stringify({ type: "message_stop" }) },
 		]);
 		const result = await streamAnthropic(model, context, {
-			client: createFakeAnthropicClient(response),
+			client: createFakeAnthropicClient(response, model.baseUrl),
 		}).result();
 
 		expect(result.usage).toMatchObject({
@@ -111,7 +112,7 @@ describe("Anthropic 1h cache write cost", () => {
 			cacheWrite: 6535,
 			cacheWrite1h: 6535,
 			cacheReported: true,
-			cacheUnknown: 0,
+			cacheUnknown: 3,
 			totalTokens: 6542,
 		});
 		expect(result.usage.cost.cacheWrite).toBeCloseTo((6535 * model.cost.input * 2) / 1_000_000, 10);

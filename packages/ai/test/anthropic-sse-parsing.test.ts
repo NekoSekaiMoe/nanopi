@@ -69,8 +69,9 @@ const minimalAnthropicEvents = [
 	},
 ];
 
-function createFakeAnthropicClient(response: Response): Anthropic {
+function createFakeAnthropicClient(response: Response, baseURL = "https://api.anthropic.com"): Anthropic {
 	return {
+		baseURL,
 		beta: {
 			messages: {
 				create: () => ({
@@ -802,6 +803,82 @@ describe("Anthropic raw SSE parsing", () => {
 			);
 		},
 	);
+
+	it.each([
+		{
+			label: "missing and null counters remain unknown",
+			start: {},
+			deltas: [{ cache_read_input_tokens: null, cache_creation_input_tokens: null }],
+			expected: { cacheRead: 0, cacheWrite: 0, cacheReported: false, cacheUnknown: 16 },
+		},
+		{
+			label: "read and write counts survive an omitted delta split",
+			start: { cache_read_input_tokens: 4, cache_creation_input_tokens: 3 },
+			deltas: [{}],
+			expected: { cacheRead: 4, cacheWrite: 3, cacheReported: true, cacheUnknown: 0 },
+		},
+		{
+			label: "writes alone survive a delta and leave remaining input unknown",
+			start: { cache_creation_input_tokens: 3 },
+			deltas: [{ cache_creation_input_tokens: null }],
+			expected: { cacheRead: 0, cacheWrite: 3, cacheReported: true, cacheUnknown: 16 },
+		},
+		{
+			label: "a zero read first reported in a delta survives later omission",
+			start: {},
+			deltas: [{ cache_read_input_tokens: 0 }, {}],
+			expected: { cacheRead: 0, cacheWrite: 0, cacheReported: true, cacheUnknown: 0 },
+		},
+		{
+			label: "a zero write first reported in a delta survives later omission",
+			start: {},
+			deltas: [{ cache_creation_input_tokens: 0 }, {}],
+			expected: { cacheRead: 0, cacheWrite: 0, cacheReported: true, cacheUnknown: 16 },
+		},
+	])("classifies proxy cache usage: $label", async ({ start, deltas, expected }) => {
+		const model = getModel("anthropic", "claude-haiku-4-5");
+		const response = createSseResponse([
+			{
+				event: "message_start",
+				data: JSON.stringify({
+					type: "message_start",
+					message: { id: "msg_proxy", usage: { input_tokens: 12, output_tokens: 0, ...start } },
+				}),
+			},
+			...minimalAnthropicEvents.slice(1, 4),
+			...deltas.map((fields, index) => ({
+				event: "message_delta",
+				data: JSON.stringify({
+					type: "message_delta",
+					delta: { stop_reason: index === deltas.length - 1 ? "end_turn" : null },
+					usage: { input_tokens: 16, output_tokens: 5, ...fields },
+				}),
+			})),
+			{ event: "message_stop", data: JSON.stringify({ type: "message_stop" }) },
+		]);
+		const result = await streamAnthropic(
+			model,
+			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
+			{ client: createFakeAnthropicClient(response, "https://api.anthropic.com.proxy.test") },
+		).result();
+
+		expect(result.stopReason).toBe("stop");
+		expect(result.usage).toMatchObject({
+			input: 16,
+			output: 5,
+			...expected,
+			totalTokens: 21 + expected.cacheRead + expected.cacheWrite,
+		});
+		const rates = model.cost;
+		expect(result.usage.cost.total).toBeCloseTo(
+			(16 * rates.input +
+				5 * rates.output +
+				expected.cacheRead * rates.cacheRead +
+				expected.cacheWrite * rates.cacheWrite) /
+				1_000_000,
+			12,
+		);
+	});
 
 	it("ignores unknown SSE events after message_stop", async () => {
 		const model = getModel("anthropic", "claude-haiku-4-5");

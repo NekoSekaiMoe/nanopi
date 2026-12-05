@@ -1579,9 +1579,10 @@ function parseChunkUsage(
 	const promptTokens = rawUsage.prompt_tokens || 0;
 	const rawCacheReadTokens =
 		rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens;
+	const rawCacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens;
+	const cacheReadReported = typeof rawCacheReadTokens === "number";
 	const cacheReadTokens = rawCacheReadTokens ?? 0;
-	const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
-	const cacheReported = typeof rawCacheReadTokens === "number";
+	const cacheWriteTokens = rawCacheWriteTokens || 0;
 
 	// Follow documented OpenAI/OpenRouter semantics: cached_tokens is cache-read
 	// tokens (hits). Providers disagree on placement: OpenAI/OpenRouter use
@@ -1602,8 +1603,8 @@ function parseChunkUsage(
 		output: outputTokens,
 		cacheRead: cacheReadTokens,
 		cacheWrite: cacheWriteTokens,
-		cacheReported,
-		cacheUnknown: cacheReported ? 0 : input,
+		cacheReported: cacheReadReported || typeof rawCacheWriteTokens === "number",
+		cacheUnknown: cacheReadReported ? 0 : input,
 		reasoning: rawUsage.completion_tokens_details?.reasoning_tokens || 0,
 		totalTokens: input + outputTokens + cacheReadTokens + cacheWriteTokens,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
