@@ -27,7 +27,7 @@ import type { CompactionResult } from "./compaction-core.ts";
 import {
 	DEFAULT_RECALL_MAX_TOKENS,
 	describeRecallRegions,
-	formatRecallAppendix,
+	formatRecallIndexPage,
 	RECALL_DETAILS_KEY,
 	type RecallRegion,
 } from "./recall.ts";
@@ -79,12 +79,11 @@ export async function compactBefore(
 	ctx: ModuleContext,
 	config: { userRetainTokens: number; compactionIndex: number },
 ): Promise<SessionBeforeCompactResult | undefined> {
-	const regions = recallRegions(event);
-	if (regions) {
-		// The summarizer already produced the text. Only rewrite the appendix here,
-		// whatever model (or none) produced it.
-		return { compaction: appendRecallRegions({ summary: event.replacedSummary }, regions) };
+	if (event.replacedCompaction) {
+		const compaction = appendRecallIndex(event.replacedCompaction, event.branchEntries);
+		return compaction === event.replacedCompaction ? undefined : { compaction };
 	}
+	if (event.replacedSummary !== undefined) return undefined;
 	const model = ctx.model;
 	if (!model) return undefined;
 	try {
@@ -101,7 +100,7 @@ export async function compactBefore(
 		if (compaction) {
 			const details = compaction.details as { facts?: unknown[] } | undefined;
 			if (details?.facts?.length) config.compactionIndex++;
-			return { compaction };
+			return { compaction: appendRecallIndex(compaction, event.branchEntries) };
 		}
 	} catch {
 		// Fall through: the default compaction is the safety net.
@@ -112,23 +111,14 @@ export async function compactBefore(
 /** Register only the recall tool, for callers that do not need the whole module. */
 export { registerRecallTool as registerCompactionRecallTool };
 
-/** The region table is derived from the branch, independent of the summarizer. */
-function recallRegions(event: SessionBeforeCompactEvent): RecallRegion[] | undefined {
-	// The dispatch calls this handler twice: once before any summary exists, then
-	// again with the written text. Only the second pass can append the appendix.
-	if (!event.replacedSummary) return undefined;
-	const regions = describeRecallRegions(event.branchEntries, DEFAULT_RECALL_MAX_TOKENS);
-	return formatRecallAppendix(regions) ? regions : undefined;
-}
-
-function appendRecallRegions(
-	compaction: Partial<CompactionResult>,
-	regions: RecallRegion[],
-): Partial<CompactionResult> {
+function appendRecallIndex(compaction: CompactionResult, branch: SessionEntry[]): CompactionResult {
+	const regions = describeRecallRegions(branch, DEFAULT_RECALL_MAX_TOKENS, compaction.firstKeptEntryId);
+	const page = formatRecallIndexPage(regions);
+	if (page.regions.length === 0) return compaction;
 	return {
 		...compaction,
-		summary: `${compaction.summary ?? ""}${formatRecallAppendix(regions)}`,
-		details: withRecallDetails(compaction.details, regions),
+		summary: `${compaction.summary}${page.text}`,
+		details: withRecallDetails(compaction.details, page.regions),
 	};
 }
 

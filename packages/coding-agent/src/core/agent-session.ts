@@ -172,7 +172,7 @@ import { createToolNameMatcher } from "./tool-patterns.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
-import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
+import { addUsageToTotals, combineUsage, createUsageTotals, getSessionEntryUsage } from "./usage-totals.ts";
 import {
 	findLatestResponse,
 	getBranchSelection,
@@ -3676,6 +3676,7 @@ export class AgentSession {
 					preparation,
 					branchEntries: pathEntries,
 					replacedSummary: replaced?.summary,
+					replacedCompaction: replaced,
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
@@ -4024,6 +4025,7 @@ export class AgentSession {
 					preparation,
 					branchEntries: pathEntries,
 					replacedSummary: replaced?.summary,
+					replacedCompaction: replaced,
 					customInstructions: undefined,
 					reason,
 					willRetry,
@@ -5168,11 +5170,8 @@ export class AgentSession {
 		const usageTotals = createUsageTotals();
 
 		for (const entry of this.sessionManager.getEntries()) {
-			if (entry.type === "usage") {
-				addUsageToTotals(usageTotals, entry.usage);
-			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-				addUsageToTotals(usageTotals, entry.usage);
-			}
+			const usage = getSessionEntryUsage(entry);
+			if (usage) addUsageToTotals(usageTotals, usage);
 			if (entry.type !== "message") continue;
 			totalMessages++;
 			const message = entry.message;
@@ -5180,16 +5179,12 @@ export class AgentSession {
 				userMessages++;
 			} else if (message.role === "toolResult") {
 				toolResults++;
-				if (message.usage) {
-					addUsageToTotals(usageTotals, message.usage);
-				}
 			} else if (message.role === "assistant") {
 				assistantMessages++;
 				const assistantMsg = message as AssistantMessage;
 				if (Array.isArray(assistantMsg.content)) {
 					toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
 				}
-				addUsageToTotals(usageTotals, assistantMsg.usage);
 			}
 		}
 

@@ -18,6 +18,8 @@
 ### Changed
 
 - Subagent previews use a Claude-style background-task list and read-only detail view. Running jobs have independent progress trees with recent tool activity and available usage counters; open details refresh as jobs progress, and Esc returns to the task list
+- After compaction, persisted sessions load large replaced message bodies from the existing transcript on demand rather than keeping them all in memory
+- Compaction summaries show a bounded recall index; `recall_context` can page older regions. `recall_tool_result` reads smaller pages by default and accepts a byte limit
 
 ### Fixed
 
@@ -38,6 +40,8 @@
 - TUI now shows plan steps only on the Working line; the duplicate todo widget above the editor is cleared on every refresh (issue [#930](https://cnb.cool/shinytale/agent/nanopi/-/issues/930))
 - pi-fake-opencode no longer reports the build host as the OpenCode client's environment. The injected `<env>` block is built from a per-request snapshot of the session (working directory, workspace root, platform, git repository) and writes `unknown` for anything the session does not state, and the official `shell`/`bash` tool description now names the client's own shell rather than always claiming Linux. Anthropic requests on the `/inference` lanes carry the CLI's single `anthropic-beta` flag instead of the AI SDK's derived set (issue [#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
 - Fixed `/usage` sending Sign in with ChatGPT credentials to the Codex usage endpoint. The Codex row uses Codex OAuth and suggests `nanopi auth login --provider openai-codex` when no Codex OAuth token is available. The separate ChatGPT row links to ChatGPT's Usage settings when a ChatGPT OAuth login is saved.
+- Key Facts and region recalls return the original text, and compaction's rewrite pass does not ask the model to summarize again
+- Running different single-file builds no longer replaces their peers' cached package assets
 
 ## [20261128]
 

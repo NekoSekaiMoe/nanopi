@@ -96,7 +96,11 @@ beforeEach(() => {
 	});
 	vi.mocked(api.getSession).mockResolvedValue(detail);
 	vi.mocked(api.getChatActive).mockResolvedValue([]);
-	vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => onEvent(done));
+	vi.mocked(api.stopChat).mockResolvedValue(undefined);
+	vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
+		onEvent(done);
+		onEvent({ type: "session_usage", stats });
+	});
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -105,7 +109,7 @@ describe("chat usage refresh", () => {
 	it("shows context after the first reply without reloading the page", async () => {
 		await renderChat().send("hello");
 		const chat = renderChat();
-		expect(api.getSession).toHaveBeenCalledExactlyOnceWith("project", detail.id);
+		expect(api.getSession).not.toHaveBeenCalled();
 		expect(chat.stats).toEqual(stats);
 		expect(chat.lastCost?.usage.context).toBe(2500);
 		expect(chat.messages.at(-1)?.usage).toEqual(chat.lastCost?.usage);
@@ -118,60 +122,59 @@ describe("chat usage refresh", () => {
 		await renderChat().send("continue");
 		expect(renderChat().stats?.context_usage).toEqual(stats.context_usage);
 		expect(api.createSession).not.toHaveBeenCalled();
+		expect(api.getSession).toHaveBeenCalledExactlyOnceWith("project", detail.id);
 	});
 
-	it("waits for the stream to close before reading the persisted usage", async () => {
+	it("uses the settled usage frame rather than the turn's cost", async () => {
 		const settled = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
 		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
 			onEvent(done);
 			settled.resolve();
 			await closed.promise;
+			onEvent({ type: "session_usage", stats });
 		});
 		const sent = renderChat().send("hello");
 		await settled.promise;
-		expect(api.getSession).not.toHaveBeenCalled();
+		expect(renderChat().stats).toBeUndefined();
 		closed.resolve();
 		await sent;
 		expect(renderChat().stats).toEqual(stats);
 	});
 
 	it("refreshes a stopped turn too", async () => {
-		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => onEvent({ type: "stopped" }));
+		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
+			onEvent({ type: "stopped" });
+			onEvent({ type: "session_usage", stats });
+		});
 		await renderChat().send("hello");
 		expect(renderChat().stats).toEqual(stats);
 		expect(renderChat().lastCost).toBeNull();
 	});
 
-	it("does not let a late refresh populate a new session", async () => {
-		const pending = Promise.withResolvers<api.SessionDetail>();
-		vi.mocked(api.getSession).mockReturnValue(pending.promise);
+	it("ignores late usage frames after switching sessions", async () => {
+		const settled = Promise.withResolvers<void>();
+		const pending = Promise.withResolvers<void>();
+		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
+			onEvent(done);
+			settled.resolve();
+			await pending.promise;
+			onEvent({ type: "session_usage", stats });
+		});
 		const sent = renderChat().send("hello");
-		await vi.waitFor(() => expect(api.getSession).toHaveBeenCalled());
-		renderChat().newSession();
-		pending.resolve(detail);
-		await sent;
-		expect(renderChat().sessionId).toBeNull();
-		expect(renderChat().stats).toBeUndefined();
-	});
-
-	it("does not replace another session with a stale response", async () => {
-		const pending = Promise.withResolvers<api.SessionDetail>();
-		vi.mocked(api.getSession).mockReturnValueOnce(pending.promise);
-		const sent = renderChat().send("hello");
-		await vi.waitFor(() => expect(api.getSession).toHaveBeenCalled());
+		await settled.promise;
 		const otherStats = { ...stats, context_usage: { tokens: 100, context_window: 10000, percent: 1 } };
 		vi.mocked(api.getSession).mockResolvedValue({ ...detail, id: "session-b", stats: otherStats });
 		await renderChat().loadSession("session-b");
-		pending.resolve(detail);
+		pending.resolve();
 		await sent;
 		expect(renderChat().sessionId).toBe("session-b");
 		expect(renderChat().stats).toEqual(otherStats);
 	});
 
-	it("keeps the last estimate when the usage read fails", async () => {
+	it("keeps the last estimate when there is no usage snapshot", async () => {
 		await renderChat().loadSession(detail.id);
-		vi.mocked(api.getSession).mockRejectedValue(new Error("offline"));
+		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => onEvent(done));
 		await renderChat().send("continue");
 		expect(renderChat().stats).toEqual(stats);
 		expect(renderChat().error).toBeNull();

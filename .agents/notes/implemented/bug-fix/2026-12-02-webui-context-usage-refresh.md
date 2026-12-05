@@ -4,6 +4,8 @@ Status: implemented
 
 Related: [context meter contract](../feature/2026-12-01-webui-context-meter.md)
 
+The after-turn detail read is superseded by [Send WebUI usage on the settling turn](2026-12-04-webui-settled-usage-frame.md). The history estimator described below stays in use.
+
 ## Problem
 
 A first reply left the composer usage line absent, and another turn on a loaded

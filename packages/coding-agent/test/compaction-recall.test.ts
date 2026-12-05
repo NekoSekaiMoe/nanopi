@@ -1,9 +1,12 @@
 import { deepStrictEqual, strictEqual } from "node:assert";
+import { countTextTokens } from "@nanopi/pi-ai/module-surface";
 import { describe, it } from "vitest";
 import { compactBefore, registerCompactionRecallTool } from "../src/core/compaction/index.ts";
 import {
 	describeRecallRegions,
 	formatRecallAppendix,
+	formatRecallIndexPage,
+	MAX_RECALL_INDEX_TOKENS,
 	RECALL_SECTION_HEADER,
 	resolveRecallRef,
 } from "../src/core/compaction/recall.ts";
@@ -131,6 +134,23 @@ describe("formatRecallAppendix", () => {
 		strictEqual(lines[0].includes("E1"), true);
 	});
 
+	it("bounds the appendix and pages every omitted region without overlap", () => {
+		const branch = Array.from({ length: 200 }, (_, index) =>
+			messageEntry(`u${index}`, "user", `Run ${index}: ${"验证并记录命令输出。".repeat(24)}`),
+		);
+		const regions = describeRecallRegions(branch, 8000, "u199");
+		const refs = new Set<string>();
+		for (let offset = 0; offset < regions.length; ) {
+			const page = formatRecallIndexPage(regions, offset);
+			strictEqual(countTextTokens(page.text) <= MAX_RECALL_INDEX_TOKENS, true);
+			strictEqual(page.regions.length > 0, true);
+			for (const region of page.regions) refs.add(region.ref);
+			offset += page.regions.length;
+			if (offset < regions.length) strictEqual(page.text.includes(`offset=${offset}`), true);
+		}
+		strictEqual(refs.size, regions.length);
+	});
+
 	it("prints nothing when a summary replaced nothing", () => {
 		strictEqual(formatRecallAppendix([]), "");
 	});
@@ -162,14 +182,24 @@ describe("compaction recall hook", () => {
 		};
 	}
 
-	it("appends the region table to the summary it is handed", async () => {
+	it("rewrites once with the actual cut, without requiring an earlier checkpoint or calling the model", async () => {
 		const result = await compactBefore(
 			{
 				type: "session_before_compact",
-				branchEntries: compactedBranch(),
+				branchEntries: compactedBranch().filter((entry) => entry.type !== "compaction"),
 				replacedSummary: "the summary",
+				replacedCompaction: {
+					summary: "the summary",
+					firstKeptEntryId: "u2",
+					tokensBefore: 100,
+					details: { readFiles: ["a.txt"] },
+				},
 			} as never,
-			{} as never,
+			{
+				get model() {
+					throw new Error("rewrite must not consult the model");
+				},
+			} as never,
 			{ userRetainTokens: 0, compactionIndex: 0 },
 		);
 		strictEqual(
@@ -177,6 +207,7 @@ describe("compaction recall hook", () => {
 			true,
 		);
 		strictEqual(JSON.stringify(result?.compaction?.details).includes('"ref":"E1"'), true);
+		strictEqual(JSON.stringify(result?.compaction?.details).includes('"readFiles":["a.txt"]'), true);
 	});
 
 	it("does nothing on the pass that runs before a summary exists", async () => {
@@ -199,8 +230,7 @@ describe("compaction recall hook", () => {
 			sessionManager: recallContextManager(),
 			getContextUsage: () => undefined,
 		} as never);
-		// The recalled text is carried in details for the renderer; the user-facing
-		// result is a short acknowledgement, like the other recall strategies.
+		strictEqual(result.content[0].text.includes("first question\n\nfirst answer"), true);
 		strictEqual(result.details.strategy, "region");
 		strictEqual(result.details.entryIds.length, 2);
 	});

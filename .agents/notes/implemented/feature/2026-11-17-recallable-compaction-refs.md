@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The appendix size and rewrite-pass inputs are superseded by [Build recall indexes after selecting the new cut](../bug-fix/2026-12-04-compaction-recall-budget.md). The branch-derived numbering and tool-result contract still apply.
+
 ## Problem
 
 A compaction summary is a one-way door. `appendCompaction` keeps the raw entries in the session

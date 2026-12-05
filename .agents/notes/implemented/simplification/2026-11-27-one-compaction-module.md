@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/nanopi#832, shinytale/nanopi#842
 
+The summary post-processing and its bounded index are described in [Build recall indexes after selecting the new cut](../bug-fix/2026-12-04-compaction-recall-budget.md).
+
 ## Problem
 
 PR #833 fixed the `recall_context` startup collision by adding a hidden `context-recall-coordinator` module while leaving `codex-compaction`, `compaction-recall`, and `context-recall` as three registered modules. The tool was shared, but the build still carried four module components, four bundle entries, and three flavored switches whose only job was to keep the coordinator in sync with the writers they accompanied. The user asked to merge the three modules into one compaction module with internal responsibilities.

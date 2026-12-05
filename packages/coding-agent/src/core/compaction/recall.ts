@@ -12,6 +12,7 @@
  * region is recomputed from the branch and the newest compaction's cut point.
  */
 
+import { countTextTokens } from "@nanopi/pi-ai/module-surface";
 import type { SessionEntry } from "../session-manager.ts";
 import { sessionEntryToContextMessages } from "../session-manager.ts";
 
@@ -49,6 +50,7 @@ const PREVIEW_MAX_CHARS = 140;
 
 /** Refuse a region larger than this; the point of the summary is to keep context small. */
 export const DEFAULT_RECALL_MAX_TOKENS = 8_000;
+export const MAX_RECALL_INDEX_TOKENS = 1_024;
 
 /** Whether an entry can contribute to the model context at all. */
 function isModelVisibleEntry(entry: SessionEntry): boolean {
@@ -143,9 +145,15 @@ function clip(text: string): string {
  * than a single message: recalling one assistant reply without its prompt is rarely what
  * the reader wants. A run that would exceed `maxTokens` is split at a turn boundary.
  */
-export function describeRecallRegions(branchEntries: SessionEntry[], maxTokens: number): RecallRegion[] {
+export function describeRecallRegions(
+	branchEntries: SessionEntry[],
+	maxTokens: number,
+	firstKeptEntryId?: string,
+): RecallRegion[] {
 	const regions: RecallRegion[] = [];
-	const end = replacedRangeEnd(branchEntries);
+	const cut = firstKeptEntryId === undefined ? -1 : branchEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+	// Before appendCompaction there is no new checkpoint in the branch yet.
+	const end = firstKeptEntryId === undefined ? replacedRangeEnd(branchEntries) : cut < 0 ? branchEntries.length : cut;
 	let ordinal = firstRecallOrdinal();
 	let current:
 		| { startId: string; endId: string; from: number; to: number; preview: string; tokens: number }
@@ -216,10 +224,30 @@ export function resolveRecallRef(
 	return { ...region, entries };
 }
 
-/** Render the appendix a summary carries: one line per region, with its ref. */
+/** Use the same newest-first ordering and token budget in the summary and recall list pages. */
+export function formatRecallIndexPage(regions: RecallRegion[], offset = 0): { text: string; regions: RecallRegion[] } {
+	const selected: RecallRegion[] = [];
+	if (offset >= regions.length) return { text: "", regions: selected };
+	let rows = `\n\n${RECALL_SECTION_HEADER}`;
+	let text = rows;
+	for (let index = offset; index < regions.length; index++) {
+		const region = regions[regions.length - 1 - index];
+		const candidate = `${rows}\n${formatRecallLine(region)}`;
+		const next = index + 1;
+		const page =
+			next < regions.length
+				? `${candidate}\nMore regions: call recall_context with ref="list" and offset=${next}.`
+				: candidate;
+		if (countTextTokens(page) > MAX_RECALL_INDEX_TOKENS) break;
+		rows = candidate;
+		text = page;
+		selected.push(region);
+	}
+	return { text, regions: selected };
+}
+
 export function formatRecallAppendix(regions: RecallRegion[]): string {
-	if (regions.length === 0) return "";
-	return `\n\n${RECALL_SECTION_HEADER}\n${regions.map(formatRecallLine).join("\n")}`;
+	return formatRecallIndexPage(regions).text;
 }
 
 /**

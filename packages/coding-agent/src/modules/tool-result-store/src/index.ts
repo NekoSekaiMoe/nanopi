@@ -9,14 +9,19 @@
 import { Text } from "@nanopi/pi-tui";
 import type { ModuleApi, ModuleToolsSurface } from "../../../core/modules/types.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
-import { readToolResult } from "../../../utils/tool-result-store.ts";
+import {
+	DEFAULT_TOOL_RESULT_PAGE_BYTES,
+	MAX_TOOL_RESULT_PAGE_BYTES,
+	readToolResult,
+} from "../../../utils/tool-result-store.ts";
 import { type Static, Type } from "typebox";
-
-const MAX_RECALL_BYTES = 50 * 1024;
 
 const recallParams = Type.Object({
 	ref: Type.String({ description: "Tool result ref from a truncation notice, e.g. grep-0123456789abcdef" }),
-	offset: Type.Optional(Type.Number({ description: "Byte offset in the stored result (default: 0)" })),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Byte offset (default: 0)" })),
+	maxBytes: Type.Optional(
+		Type.Integer({ minimum: 4, maximum: MAX_TOOL_RESULT_PAGE_BYTES, description: `Page size (default: ${DEFAULT_TOOL_RESULT_PAGE_BYTES} bytes)` }),
+	),
 });
 
 type RecallParams = Static<typeof recallParams>;
@@ -26,7 +31,7 @@ export function registerToolResultStoreTools(pi: ModuleToolsSurface): void {
 		name: "recall_tool_result",
 		label: "Recall tool result",
 		description:
-			"Read a page of a truncated read/grep/find/ls result by its ref. Each call returns at most 50KB; use offset from the previous reply to continue.",
+			"Read a page of a truncated read/grep/find/ls result. To continue, use the offset from the reply.",
 		promptSnippet: "Recall truncated tool output",
 		promptGuidelines: [
 			"When a tool result says it was saved with a ref, call recall_tool_result for the part you need instead of re-running the whole search.",
@@ -35,7 +40,7 @@ export function registerToolResultStoreTools(pi: ModuleToolsSurface): void {
 		parameters: recallParams,
 		async execute(_toolCallId, params: RecallParams, signal, _onUpdate, ctx) {
 			if (signal?.aborted) throw new Error("Operation aborted");
-			const page = await readToolResult(ctx.getAgentDir(), params.ref, params.offset ?? 0, MAX_RECALL_BYTES);
+			const page = await readToolResult(ctx.getAgentDir(), params.ref, params.offset, params.maxBytes);
 			const lines = [
 				`[tool result ${params.ref}: bytes ${page.startByte}-${page.endByte} of ${page.totalBytes}${page.truncated ? ", more available" : ", end of result"}]`,
 				page.text,

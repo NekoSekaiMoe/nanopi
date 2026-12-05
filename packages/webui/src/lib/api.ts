@@ -632,6 +632,8 @@ export type SSEEvent =
 			code?: number;
 	  }
 	| { type: "stopped" }
+	/** Live session totals once the turn has settled, separate from per-turn cost. */
+	| { type: "session_usage"; stats?: SessionStats }
 	| { type: "error"; message: string; code?: number; retrying?: boolean }
 	| { type: "retry"; attempt: number; max_attempts: number; delay_ms: number; message: string }
 	| { type: "warning"; message: string }

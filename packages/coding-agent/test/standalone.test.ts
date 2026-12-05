@@ -1,15 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-	ASSETS_COMPLETE_MARKER,
-	ASSETS_HASH_MARKER,
-	extractAssetsPayload,
-	syncAssetsPayload,
-} from "../src/standalone/assets.ts";
+import { ASSETS_COMPLETE_MARKER, installEmbeddedAssets } from "../src/standalone/assets.ts";
 import { type BuiltinSidecarFile, installBuiltinSidecarFiles } from "../src/utils/sidecars.ts";
 
 let testRoot: string;
@@ -26,49 +21,27 @@ function makeAssetsPayload(files: Record<string, string>): string {
 	return gzipSync(Buffer.from(JSON.stringify(files))).toString("base64");
 }
 
-describe("extractAssetsPayload", () => {
-	it("extracts all files and writes the completion marker", () => {
-		const target = join(testRoot, "assets-ok");
-		extractAssetsPayload(
-			makeAssetsPayload({
-				"package.json": Buffer.from('{"version":"1.2.3"}').toString("base64"),
-				"dist/webui/index.html": Buffer.from("<html></html>").toString("base64"),
-			}),
-			target,
-		);
-		expect(readFileSync(join(target, "package.json"), "utf8")).toBe('{"version":"1.2.3"}');
-		expect(readFileSync(join(target, "dist/webui/index.html"), "utf8")).toBe("<html></html>");
-		expect(existsSync(join(target, ASSETS_COMPLETE_MARKER))).toBe(true);
+describe("installEmbeddedAssets", () => {
+	it("keeps installed assets available across launches of different builds", () => {
+		const webuiPath = "dist/webui/index.html";
+		const full = makeAssetsPayload({ [webuiPath]: Buffer.from("<html>full</html>").toString("base64") });
+		const base = makeAssetsPayload({ "package.json": Buffer.from('{"version":"1.2.3"}').toString("base64") });
+		const active = installEmbeddedAssets(testRoot, "1.2.3", full);
+		const otherBuild = installEmbeddedAssets(testRoot, "1.2.3", base);
+		const otherVersion = installEmbeddedAssets(testRoot, "1.2.4", full);
+		expect(new Set([active, otherBuild, otherVersion]).size).toBe(3);
+		expect(dirname(active)).not.toBe(join(testRoot, "nanopi", "standalone"));
+		expect(readFileSync(join(active, webuiPath), "utf8")).toBe("<html>full</html>");
+		expect(readFileSync(join(otherBuild, "package.json"), "utf8")).toBe('{"version":"1.2.3"}');
+		expect(existsSync(join(active, ASSETS_COMPLETE_MARKER))).toBe(true);
 	});
 
-	it("replaces a stale incomplete target directory", () => {
-		const target = join(testRoot, "assets-replace");
-		mkdirSync(join(target, "leftover"), { recursive: true });
-		writeFileSync(join(target, "leftover", "stale.txt"), "stale");
-		extractAssetsPayload(makeAssetsPayload({ "a.txt": Buffer.from("a").toString("base64") }), target);
-		expect(existsSync(join(target, "leftover", "stale.txt"))).toBe(false);
-		expect(readFileSync(join(target, "a.txt"), "utf8")).toBe("a");
-	});
-});
-
-describe("syncAssetsPayload", () => {
-	it("re-extracts a same-version tree whose payload content changed and keeps a current tree", () => {
-		const target = join(testRoot, "assets-sync");
-		const first = makeAssetsPayload({ "a.txt": Buffer.from("a").toString("base64") });
-		expect(syncAssetsPayload(first, target)).toBe(true);
-		expect(readFileSync(join(target, "a.txt"), "utf8")).toBe("a");
-
-		// Tree already current: nothing is rewritten, stray files survive.
-		writeFileSync(join(target, "stray.txt"), "keep");
-		expect(syncAssetsPayload(first, target)).toBe(true);
-		expect(existsSync(join(target, "stray.txt"))).toBe(true);
-
-		// Same version directory, rebuilt payload: the stale tree is replaced.
-		const second = makeAssetsPayload({ "a.txt": Buffer.from("b").toString("base64") });
-		expect(syncAssetsPayload(second, target)).toBe(true);
-		expect(readFileSync(join(target, "a.txt"), "utf8")).toBe("b");
-		expect(existsSync(join(target, "stray.txt"))).toBe(false);
-		expect(existsSync(join(target, ASSETS_HASH_MARKER))).toBe(true);
+	it("reuses just the tree for the exact payload", () => {
+		const archive = makeAssetsPayload({ "a.txt": Buffer.from("a").toString("base64") });
+		const target = installEmbeddedAssets(testRoot, "1.2.3", archive);
+		writeFileSync(join(target, "marker.txt"), "keep");
+		expect(installEmbeddedAssets(testRoot, "1.2.3", archive)).toBe(target);
+		expect(readFileSync(join(target, "marker.txt"), "utf8")).toBe("keep");
 	});
 });
 

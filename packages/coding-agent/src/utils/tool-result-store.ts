@@ -6,11 +6,13 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 
 /** All stored files live under `<agentDir>/tool-results`. */
 export const TOOL_RESULT_STORE_DIR = "tool-results";
+export const MAX_TOOL_RESULT_PAGE_BYTES = 50 * 1024;
+export const DEFAULT_TOOL_RESULT_PAGE_BYTES = 8 * 1024;
 
 /** Output can carry private data, so only the user may read these files. */
 const STORE_FILE_MODE = 0o600;
@@ -62,29 +64,40 @@ export interface ToolResultPage {
 	truncated: boolean;
 }
 
-/**
- * Read a bounded UTF-8 slice of a stored result.
- *
- * The cut lands on a character boundary: a UTF-8 continuation byte at either
- * edge would otherwise produce U+FFFD in the model's context.
- */
+/** Read a page by position, advancing an unaligned offset to the next UTF-8 character. */
 export async function readToolResult(
 	agentDir: string,
 	ref: string,
 	offset = 0,
-	maxBytes = 50 * 1024,
+	maxBytes = DEFAULT_TOOL_RESULT_PAGE_BYTES,
 ): Promise<ToolResultPage> {
-	const path = getToolResultPath(agentDir, ref);
-	const buffer = await readFile(path);
-	const start = Math.min(Math.max(0, Math.floor(offset)), buffer.length);
-	const rawEnd = Math.min(start + Math.max(1, Math.floor(maxBytes)), buffer.length);
-	let end = rawEnd;
-	while (end > start && end < buffer.length && (buffer[end] & 0xc0) === 0x80) end--;
-	return {
-		text: buffer.subarray(start, end).toString("utf-8"),
-		totalBytes: buffer.length,
-		startByte: start,
-		endByte: end,
-		truncated: end < buffer.length,
-	};
+	const handle = await open(getToolResultPath(agentDir, ref), "r");
+	try {
+		const { size: totalBytes } = await handle.stat();
+		const position = Math.min(totalBytes, Math.max(0, Math.floor(offset) || 0));
+		// Four bytes guarantee progress on any UTF-8 character. Read up to three bytes
+		// for an unaligned start and one lookahead byte for the trailing boundary.
+		const limit = Math.min(MAX_TOOL_RESULT_PAGE_BYTES, Math.max(4, Math.floor(maxBytes) || 4));
+		const buffer = Buffer.allocUnsafe(Math.min(totalBytes - position, limit + 4));
+		let length = 0;
+		while (length < buffer.length) {
+			const { bytesRead } = await handle.read(buffer, length, buffer.length - length, position + length);
+			if (bytesRead === 0) throw new Error("Stored tool result changed while reading");
+			length += bytesRead;
+		}
+		const isContinuation = (index: number) => (buffer[index] & 0xc0) === 0x80;
+		let start = 0;
+		while (start < length && isContinuation(start)) start++;
+		let end = Math.min(start + limit, length);
+		while (end > start && end < length && isContinuation(end)) end--;
+		return {
+			text: buffer.toString("utf-8", start, end),
+			totalBytes,
+			startByte: position + start,
+			endByte: position + end,
+			truncated: position + end < totalBytes,
+		};
+	} finally {
+		await handle.close();
+	}
 }

@@ -34,7 +34,7 @@ import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/
 import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { getAgentDir, getPackageDir } from "../../config.ts";
-import type { AgentSession, AgentSessionEvent, SessionStats } from "../../core/agent-session.ts";
+import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import {
 	AgentSessionRuntime,
 	type CreateAgentSessionRuntimeFactory,
@@ -59,6 +59,7 @@ import {
 	SessionManager,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
+import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
@@ -1232,16 +1233,20 @@ function contextBreakdownOf(
 }
 
 /** Session billed totals plus the live context estimate for the active session. */
-function sessionStatsOf(stats: SessionStats, session?: AgentSession): WebuiSessionStats | undefined {
-	const { tokens } = stats;
-	const contextUsage = session ? contextUsageOf(session) : undefined;
-	if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite === 0 && !contextUsage) return undefined;
+function sessionStatsOf(session: AgentSession): WebuiSessionStats | undefined {
+	const totals = createUsageTotals();
+	for (const entry of session.sessionManager.getEntries()) {
+		const usage = getSessionEntryUsage(entry);
+		if (usage) addUsageToTotals(totals, usage);
+	}
+	const contextUsage = contextUsageOf(session);
+	if (totals.input + totals.output + totals.cacheRead + totals.cacheWrite === 0 && !contextUsage) return undefined;
 	return {
-		input: tokens.input,
-		output: tokens.output,
-		cache_read: tokens.cacheRead,
-		cache_write: tokens.cacheWrite,
-		cost: stats.cost,
+		input: totals.input,
+		output: totals.output,
+		cache_read: totals.cacheRead,
+		cache_write: totals.cacheWrite,
+		cost: totals.cost,
 		...(contextUsage ? { context_usage: contextUsage } : {}),
 	};
 }
@@ -1940,7 +1945,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			releaseAskOwner();
 		};
 		const finish = () => {
+			if (state.finished) return;
 			state.finished = true;
+			// The turn cost in `done` is not the next request's context size. Send the
+			// owning runtime's settled totals before closing; no transcript read is needed.
+			if (state.ended && subscribers.size > 0) {
+				try {
+					emit({ type: "session_usage", stats: sessionStatsOf(session) });
+				} catch {
+					// Unavailable stats must not prevent the turn from releasing its lock.
+				}
+			}
 			detachAll();
 			// Only the turn that holds the lock may release it: a stop-and-restart can
 			// leave an older turn settling after its session already accepted a new one.
@@ -2544,7 +2559,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const level = liveSession?.thinkingLevel ?? thinking_level;
 				// The open session knows what it actually billed, the summarized branches
 				// included; a transcript that cannot answer reports why instead.
-				const stats = liveSession ? sessionStatsOf(liveSession.getSessionStats(), liveSession) : detail.stats;
+				const stats = liveSession ? sessionStatsOf(liveSession) : detail.stats;
 				json(res, 200, {
 					id: info.id,
 					name: info.name ?? "",

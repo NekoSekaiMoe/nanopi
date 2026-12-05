@@ -81,21 +81,20 @@ function buildSessionPath(
 	return path;
 }
 
-function getSessionContextSettings(path: SessionEntry[]): Pick<SessionContext, "thinkingLevel" | "model"> {
-	let thinkingLevel = "off";
-	let model: { provider: string; modelId: string } | null = null;
-
-	for (const entry of path) {
+function getSessionContextSettings(path: readonly SessionEntry[]): Pick<SessionContext, "thinkingLevel" | "model"> {
+	let thinkingLevel: string | undefined;
+	let model: SessionContext["model"] = null;
+	for (let index = path.length - 1; index >= 0 && (thinkingLevel === undefined || !model); index--) {
+		const entry = path[index];
 		if (entry.type === "thinking_level_change") {
-			thinkingLevel = entry.thinkingLevel;
-		} else if (entry.type === "model_change") {
+			thinkingLevel ??= entry.thinkingLevel;
+		} else if (!model && entry.type === "model_change") {
 			model = { provider: entry.provider, modelId: entry.modelId };
-		} else if (entry.type === "message" && entry.message.role === "assistant") {
+		} else if (!model && entry.type === "message" && entry.message.role === "assistant") {
 			model = { provider: entry.message.provider, modelId: entry.message.model };
 		}
 	}
-
-	return { thinkingLevel, model };
+	return { thinkingLevel: thinkingLevel ?? "off", model };
 }
 
 /**
@@ -147,33 +146,20 @@ export function buildContextEntries(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
-	const path = buildSessionPath(entries, leafId, byId);
-	let compaction: CompactionEntry | null = null;
+	return selectContextEntries(buildSessionPath(entries, leafId, byId));
+}
 
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
-	if (!compaction) {
-		return path;
-	}
-
-	const compactionIdx = path.findIndex((entry) => entry.id === compaction?.id);
-	if (compactionIdx < 0) {
-		return path;
-	}
-
+/** Reuse an already resolved branch. Only old checkpoints keep entries before themselves. */
+export function selectContextEntries(path: readonly SessionEntry[]): SessionEntry[] {
+	const compactionIdx = path.findLastIndex((entry) => entry.type === "compaction");
+	if (compactionIdx < 0) return [...path];
+	const compaction = path[compactionIdx] as CompactionEntry;
 	const contextEntries: SessionEntry[] = [compaction];
-	let foundFirstKept = false;
-	for (let i = 0; i < compactionIdx; i++) {
-		const entry = path[i];
-		if (entry.id === compaction.firstKeptEntryId) {
-			foundFirstKept = true;
-		}
-		if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {
-			contextEntries.push(entry);
+	if (compaction.firstKeptEntryId !== compaction.id && path[compactionIdx + 1]?.id !== compaction.firstKeptEntryId) {
+		const firstKept = path.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+		for (let i = firstKept; i >= 0 && i < compactionIdx; i++) {
+			const entry = path[i];
+			if (!(entry.type === "message" && entry.message.role === "system")) contextEntries.push(entry);
 		}
 	}
 	// A loop, not `push(...path.slice(...))`: a spread passes every entry as an argument and
@@ -213,9 +199,12 @@ export function buildSessionProjection(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionProjection {
-	const path = buildSessionPath(entries, leafId, byId);
+	return projectSessionPath(buildSessionPath(entries, leafId, byId));
+}
+
+export function projectSessionPath(path: readonly SessionEntry[]): SessionProjection {
 	const { thinkingLevel, model } = getSessionContextSettings(path);
-	const contextEntries = buildContextEntries(entries, leafId, byId);
+	const contextEntries = selectContextEntries(path);
 	const edits = new Map<string, ContextEditEntry>();
 	for (const entry of contextEntries) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);

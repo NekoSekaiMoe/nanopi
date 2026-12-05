@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[Cold message bodies](../architecture/2026-12-04-session-message-bodies-from-jsonl.md) reuses this atomic rewrite and emits one record at a time so a rewrite can also build byte offsets.
+
 ## Problem
 
 同一个文件有两种写法。`SessionManager._rewriteFile()` 走

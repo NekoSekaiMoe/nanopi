@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- “Let the AI decide” now sends its permission rules as a system prompt
+
 ## [20261128]
 
 ### Added

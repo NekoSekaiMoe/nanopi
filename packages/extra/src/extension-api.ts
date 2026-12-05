@@ -10,6 +10,7 @@
  */
 
 import type { TSchema } from "typebox";
+import type { JudgeModel, JudgeModelRegistry } from "./ai-judge.ts";
 import type { BadgeThemeSlice } from "./badges.ts";
 
 /** One slash-argument suggestion, in the shape the host autocomplete wants. */
@@ -44,8 +45,8 @@ export interface ExtraExtensionContext {
 	mode: string;
 	hasUI: boolean;
 	cwd: string;
-	model: { contextWindow?: number } | undefined;
-	modelRegistry: unknown;
+	model: JudgeModel | undefined;
+	modelRegistry: JudgeModelRegistry | undefined;
 	getContextUsage(): { tokens: number | null; percent: number | null; contextWindow: number } | undefined;
 }
 

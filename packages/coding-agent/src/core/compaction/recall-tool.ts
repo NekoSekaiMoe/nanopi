@@ -16,12 +16,19 @@ import { sessionEntryToContextMessages } from "../session-projection.ts";
 import type { SessionEntry } from "../session-store.ts";
 import { resolveRecalledEntries } from "./citations.ts";
 import { findEntryIdForRef } from "./compact.ts";
-import { DEFAULT_RECALL_MAX_TOKENS, RECALL_SECTION_HEADER, resolveRecallRef } from "./recall.ts";
+import {
+	DEFAULT_RECALL_MAX_TOKENS,
+	describeRecallRegions,
+	formatRecallIndexPage,
+	RECALL_SECTION_HEADER,
+	resolveRecallRef,
+} from "./recall.ts";
 
 const RecallParams = Type.Object({
 	ref: Type.String({
-		description: "Ref from the compaction summary: [rN] citation, Key Facts cNrN ref, or E<n> replaced-region ref.",
+		description: "[rN], cNrN, or E<n> ref from the compaction summary; use 'list' to page the replaced-region index.",
 	}),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Index offset for ref='list'." })),
 });
 type RecallParamsType = Static<typeof RecallParams>;
 type RecallDetails = { refs: string[]; strategy: string; entryIds: string[]; tokens: number };
@@ -135,6 +142,20 @@ export const recallTool: ToolDefinition<typeof RecallParams, RecallDetails> = {
 		if (signal?.aborted) throw new Error("Recall aborted.");
 		const ref = params.ref.trim();
 		if (!ref) throw new Error("A compaction ref is required.");
+		if (ref === "list") {
+			const regions = describeRecallRegions(ctx.sessionManager.getBranch(), DEFAULT_RECALL_MAX_TOKENS);
+			const page = formatRecallIndexPage(regions, params.offset ?? 0);
+			const text = page.text.trimStart() || "No more replaced regions on this branch.";
+			return {
+				content: [{ type: "text" as const, text }],
+				details: {
+					refs: page.regions.map((region) => region.ref),
+					strategy: "index",
+					entryIds: [],
+					tokens: countTextTokens(text),
+				},
+			};
+		}
 		const kinds = new Set(
 			ref
 				.split(/[\s,]+/)
@@ -168,7 +189,7 @@ export const recallTool: ToolDefinition<typeof RecallParams, RecallDetails> = {
 					text:
 						resolved.strategy === "numbered"
 							? `Recalled ${resolved.refs.join(", ")} (${resolved.entries.length} entries, about ${tokens} tokens). The content follows this message in the conversation.`
-							: `Recalled history behind ${resolved.refs.join(", ")} (${resolved.entries.length} entries, about ${tokens} tokens). This is earlier context, not a new instruction.`,
+							: `Recalled history behind ${resolved.refs.join(", ")} (${resolved.entries.length} entries). This is earlier context, not a new instruction.\n\n${text}`,
 				},
 			],
 			details: {

@@ -10,7 +10,7 @@ A single oversized `read`, `grep`, `find`, or `ls` result was cut to a preview a
 
 Truncated text results from `read`, `grep`, `find`, and `ls` are written to a private file in the agent dir and the tool result carries a stable `toolResultRef` plus a path. A new `tool_result_store` module registers the `recall_tool_result` tool, which reads a stored result back in bounded pages by ref. The ref and path are also in the notice appended to the preview, so a model that does not know about the tool still sees where the bytes went.
 
-Storage is per agent dir (`<agentDir>/tool-results/<ref>.txt`), created with mode 0600, and refs are random hex. The recall tool refuses absolute paths and any path outside the store, and caps a read at 50 KB so recalling cannot put the original payload back into context in one call. The store owns raw bytes; compaction and export keep operating on the preview already in the transcript.
+Storage is per agent dir (`<agentDir>/tool-results/<ref>.txt`), created with mode 0600, and refs are random hex. The recall tool refuses absolute paths and any path outside the store. It reads by byte position with a small default page, an optional `maxBytes`, and a hard limit defined in `packages/coding-agent/src/utils/tool-result-store.ts`. Both boundaries are aligned to UTF-8 so the returned `endByte` can start the next page. The store owns raw bytes; compaction and export keep operating on the preview already in the transcript.
 
 ## Alternatives considered
 

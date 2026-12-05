@@ -41,7 +41,7 @@ function createAssistant(harness: Harness, text: string, totalTokens: number): A
  * A session whose branch holds a compaction, with the cited entry before the kept boundary.
  * `keepId` is the entry the checkpoint keeps, so everything before it leaves the context.
  */
-function seedCompactedSession(harness: Harness): string {
+function seedCompactedSession(harness: Harness, summary = SUMMARY): string {
 	const now = Date.now();
 	harness.sessionManager.appendMessage({
 		role: "user",
@@ -58,7 +58,7 @@ function seedCompactedSession(harness: Harness): string {
 		content: [{ type: "text", text: "ok, keep going" }],
 		timestamp: now - 1000,
 	} as never);
-	harness.sessionManager.appendCompaction(SUMMARY.replace("CITED", cited), keep, 5000, {
+	harness.sessionManager.appendCompaction(summary.replace("CITED", cited), keep, 5000, {
 		readFiles: [],
 		modifiedFiles: [],
 	});
@@ -100,6 +100,26 @@ describe("recall_context", () => {
 		const recalled = projected.filter((message) => message.role === "recalledContext");
 		expect(recalled).toHaveLength(1);
 		expect(getMessageText(recalled[0])).toContain("expected 2 to be 3");
+	});
+
+	it.each(["c0r1", "E1"])("sends the actual %s recall text on the next provider request", async (ref) => {
+		const harness = await createHarness({ modules: MODULES });
+		harnesses.push(harness);
+		seedCompactedSession(
+			harness,
+			"Summary without the assertion.\n\n## Key Facts\n- c0r1: the assertion (entry CITED)",
+		);
+		const original = "AssertionError: expected 2 to be 3";
+		let recallCount = 0;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("recall_context", { ref })], { stopReason: "toolUse" }),
+			(context) => {
+				recallCount = context.messages.map(getMessageText).join("\n").split(original).length - 1;
+				return fauxAssistantMessage("got it");
+			},
+		]);
+		await harness.session.prompt("what was the assertion?");
+		expect(recallCount).toBe(1);
 	});
 
 	it("rejects a tag the summary never defined", async () => {

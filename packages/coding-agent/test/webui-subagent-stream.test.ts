@@ -113,7 +113,7 @@ afterEach(() => {
 });
 
 describe("webui subagent snapshots", () => {
-	it("sends an empty snapshot and job updates over /chat", async () => {
+	it("streams subagent snapshots and live usage without sending messages again", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([fauxAssistantMessage("done")]);
 		const response = await fetch(`${base}/chat`, {
@@ -129,5 +129,14 @@ describe("webui subagent snapshots", () => {
 			.filter((line): line is string => Boolean(line))
 			.map((line) => JSON.parse(line.slice("data:".length).trim()));
 		expect(events.some((event) => event.type === "subagents" && Array.isArray(event.jobs))).toBe(true);
+		const usage = events.at(-1);
+		const recorded = runtime?.session.getSessionStats();
+		expect(recorded?.tokens.input).toBeGreaterThan(0);
+		expect(usage).toMatchObject({
+			type: "session_usage",
+			stats: { input: recorded?.tokens.input, output: recorded?.tokens.output },
+		});
+		expect(usage).not.toHaveProperty("messages");
+		expect(events.slice(0, -1).some((event) => event.type === "done")).toBe(true);
 	}, 40_000);
 });

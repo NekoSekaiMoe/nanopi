@@ -27,6 +27,15 @@ export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.cost += usage.cost.total;
 }
 
+/** Billed usage is entry metadata; reading it must not hydrate a cold message body. */
+export function getSessionEntryUsage(entry: SessionEntry): Usage | undefined {
+	if (entry.type === "usage" || entry.type === "branch_summary" || entry.type === "compaction") return entry.usage;
+	if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")) {
+		return entry.message.usage;
+	}
+	return undefined;
+}
+
 /** Sum of two usages, keeping the optional token splits when either side reports them. */
 export function combineUsage(first: Usage, second: Usage): Usage {
 	// Two usages from different price snapshots cannot share one snapshot: keep

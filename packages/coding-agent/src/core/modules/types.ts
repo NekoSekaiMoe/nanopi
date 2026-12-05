@@ -909,6 +909,8 @@ export interface SessionBeforeCompactEvent {
 	 * the event, and its text is not available here.
 	 */
 	replacedSummary?: string;
+	/** Result from the default summarizer on the rewrite pass, including its actual cut point. */
+	replacedCompaction?: Readonly<CompactionResult>;
 	customInstructions?: string;
 	/** What triggered the compaction: manual /compact, the context threshold, or context overflow recovery */
 	reason: "manual" | "threshold" | "overflow";

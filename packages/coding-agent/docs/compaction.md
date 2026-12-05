@@ -87,6 +87,12 @@ What the LLM sees:
 
 On repeated compactions, the summarized span starts at the previous compaction's kept boundary (`firstKeptEntryId`), not at the compaction entry itself, falling back to the entry after the previous compaction if that kept entry cannot be found in the path. A retain-none compaction records its own ID as `firstKeptEntryId`; repeated compaction starts after that entry. This preserves messages that survived the earlier compaction by including them in the next summarization pass as well. nanopi also recalculates `tokensBefore` from the rebuilt, context-edited session projection before writing the new `CompactionEntry`, so the token count reflects the actual pre-compaction context being replaced. Omitted raw entries remain stored but do not affect cut selection, summaries, checkpoints, or token estimates.
 
+### Recalling replaced history
+
+The built-in compaction module includes a bounded index of replaced regions in the summary. Use `recall_context({ ref: "E1" })` with a region named in the current summary. To see omitted regions, call `recall_context({ ref: "list" })` and pass the `offset` shown in the reply to continue. A new compaction can change the refs; use the latest summary or index page.
+
+`recall_context` also accepts `[rN]` citations and `cNrN` Key Facts refs. Citation bodies are restored to the conversation, while Key Facts and region bodies are returned as tool output.
+
 ### In-context compaction
 
 With `compaction.inContext` enabled, nanopi can generate the summary inside the live conversation instead of in a separate request. It repeats the request the next turn would send, appends a system message with the summary instructions and a user message that asks for the summary, and sets `toolChoice: "none"`. The provider reads the conversation from its prompt cache, and the model sees the full conversation, including the recent messages that stay verbatim, so the summary describes the current state. The kept tail, `firstKeptEntryId`, and the resulting `CompactionEntry` are the same as for a standalone summary.
@@ -322,7 +328,7 @@ Modules can intercept and customize both compaction and branch summarization thr
 
 ### session_before_compact
 
-Fired before auto-compaction or `/compact`. Can cancel or provide custom summary. See `SessionBeforeCompactEvent` and `CompactionPreparation` in the types file.
+Fired before auto-compaction or `/compact`. Can cancel or provide a custom summary. If no module generates a summary, nanopi calls the hook again after default summarization with `replacedCompaction` set to the result, including its final kept entry and metadata. A handler can return a partial result to rewrite it without calling a model again. See `SessionBeforeCompactEvent` and `CompactionPreparation` in the types file.
 
 ```typescript
 nanopi.on("session_before_compact", async (event, ctx) => {

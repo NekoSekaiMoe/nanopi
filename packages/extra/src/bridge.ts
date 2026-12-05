@@ -8,7 +8,7 @@
  * an inert stub whose `available` is false.
  */
 
-import { type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
+import { type JudgeModel, type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
 import { AskBroker } from "./ask-broker.ts";
 import { type ModeEngine, modeEngine } from "./mode-engine.ts";
 import { PermissionBroker } from "./permissions.ts";
@@ -37,7 +37,7 @@ export interface BridgeExtensionHooks {
 
 /** Session-side judge inputs the extension binds for webui-mode AI decisions. */
 export interface BridgeJudgeContext {
-	model: unknown;
+	model: JudgeModel | undefined;
 	registry: JudgeModelRegistry | undefined;
 	cwd?: string;
 }

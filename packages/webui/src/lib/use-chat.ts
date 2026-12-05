@@ -382,24 +382,6 @@ export function useChat({
 	const sessionIdRef = useRef<string | null>(null);
 	const generationRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
-	// Set by the SSE `done`/`stopped` handlers, read by the `finally` that runs after them: the
-	// turn's totals are fetched once, at settle, not in the event handler (which
-	// would race the transcript write the daemon is still doing).
-	const turnSettledRef = useRef(false);
-
-	/** Read the session's usage back from the daemon; a failure just keeps the last one. */
-	const refreshStats = useCallback(async (id: string, generation: number) => {
-		if (!projectHash) return;
-		try {
-			const detail = await getSession(projectHash, id);
-			if (generationRef.current !== generation) return;
-			setStats(detail.stats);
-			setStatsUnavailable(detail.stats_unavailable);
-		} catch {
-			/* the readout is not worth a banner */
-		}
-	}, [projectHash]);
-
 	const setCurrentSession = useCallback((id: string | null) => {
 		sessionIdRef.current = id;
 		setSessionId(id);
@@ -693,12 +675,14 @@ export function useChat({
 					`${t("重试中")} (${event.attempt}/${event.max_attempts}) · ${event.message}`,
 				);
 				break;
+			case "session_usage":
+				setStats(event.stats);
+				setStatsUnavailable(undefined);
+				break;
 			case "stopped":
-				turnSettledRef.current = true;
 				setStreaming(false);
 				break;
 			case "done":
-				turnSettledRef.current = true;
 				if (event.stats) {
 					const cost = turnCostOf(event.stats);
 					setLastCost(cost);
@@ -753,7 +737,6 @@ export function useChat({
 			// The previous turn's cost belongs to the previous turn; the next reply
 			// brings its own.
 			setLastCost(null);
-			turnSettledRef.current = false;
 			artifactRef.current = null;
 
 			let targetSession = sessionIdRef.current;
@@ -830,10 +813,6 @@ export function useChat({
 					setStreaming(false);
 					if (abortRef.current === controller) abortRef.current = null;
 					if (requestIdRef.current === requestId) requestIdRef.current = null;
-					const settledSession = sessionIdRef.current ?? targetSession;
-					if (turnSettledRef.current && settledSession) {
-						await refreshStats(settledSession, generation);
-					}
 				}
 			}
 		},
@@ -842,7 +821,6 @@ export function useChat({
 			onSessionsChanged,
 			onTurnDone,
 			provider,
-			refreshStats,
 			setCurrentSession,
 			streaming,
 			workingDir,

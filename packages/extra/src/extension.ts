@@ -8,7 +8,6 @@
  * module, this factory never registers.
  */
 
-import type { JudgeModelRegistry } from "./ai-judge.ts";
 import { judgeWithModel } from "./ai-judge.ts";
 import { modeBadgeText, shellLabel } from "./badges.ts";
 import { extraBridge } from "./bridge.ts";
@@ -1210,8 +1209,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 				: ctx.hasUI
 					? makeDialogExplanationPrompter(ctx)
 					: undefined;
-		const judge = (info: PermissionCallInfo) =>
-			judgeWithModel(info, ctx.model, ctx.modelRegistry as unknown as JudgeModelRegistry, { cwd: ctx.cwd });
+		const judge = (info: PermissionCallInfo) => judgeWithModel(info, ctx.model, ctx.modelRegistry, { cwd: ctx.cwd });
 		gate = new PermissionGate(
 			prompter ?? (async () => undefined),
 			judge,
@@ -1234,7 +1232,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			ctx.cwd,
 			{
 				model: ctx.model,
-				registry: ctx.modelRegistry as unknown as JudgeModelRegistry,
+				registry: ctx.modelRegistry,
 				cwd: ctx.cwd,
 			},
 		);
