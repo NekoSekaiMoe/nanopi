@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `devin` provider for SWE models over the unofficial Devin Connect API. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Added `openai-codex-images` and its `gpt-image-1` catalog entry for image generation with a Codex subscription. The request runs the hosted image tool on the chat model supplied in `ImagesOptions.carrierModel`, or `gpt-6.1-sol` when no matching carrier is supplied ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
+- Added OpenAI login display helpers so callers can show one Sign in with ChatGPT option without merging the two OAuth credentials ([#970](https://cnb.cool/shinytale/agent/nanopi/-/issues/970))
+- Exported `getOpenAICodexAccountId()` from `./utils/openai-codex-account-id` so clients such as `/usage` can read the account ID from a Codex OAuth token ([#73](https://github.com/TheAperLab/nanopi/pull/73) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+
+### Changed
+
+- The signed-in Devin account's catalog limits model and thinking-level choices to what the plan can use. Its model entries carry a `quota` annotation (plan, credit rate, and reset times when reported). Refresh failures keep the last-known catalog or fall back to the packaged list ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, and Sign in with ChatGPT complete browser OAuth through a local callback instead of asking for a pasted redirect URL. Anthropic copy-code login is unchanged ([#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
+- The Antigravity catalog follows the CLI's model list: Gemini 4 Neon and Carbon, Gemini 3.8 Flash, and the Claude 5.5 pair join it, with only the thinking levels supported by the CLI. Gemini 4 uses a 512K context watermark, `gpt-oss-120b` is text-only with 16K output, and the Antigravity client version is 2.24.0 ([#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
+- Qwen Token Plan recognizes the `low` thinking level advertised for DeepSeek V4 Flash (`deepseek-v4-flash-0731`) and Pro (`deepseek-v4-pro-0813`) ([#915](https://cnb.cool/shinytale/agent/nanopi/-/issues/915))
+- Updated the Amazon Bedrock SDK to `3.1181.0` ([#67](https://github.com/TheAperLab/nanopi/pull/67) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated the Anthropic SDK to `1.15.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated the OpenAI SDK to `7.66.0` ([#70](https://github.com/TheAperLab/nanopi/pull/70) by [@renovate[bot]](https://github.com/apps/renovate))
+
 ### Fixed
 
 - Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
@@ -10,21 +27,13 @@
 - OpenCode Go's `decoded body exceeds N bytes` 400 is now treated as request byte-size context overflow, so the session compacts instead of failing (upstream `e2e8a4fb2`)
 - URL-safe base64 Google thought signatures are now kept on replay instead of being dropped as invalid (upstream `5531da4d6`)
 - Groq models no longer report `supportsStrictMode`, since Groq constrains `response_format` only: `strict` tool schemas turned omitted optional arguments into 400 errors (upstream `4240517b5`)
-- Devin Connect error end frames with an unrecognized `error.code` now include the upstream code in the message (`Devin Connect rejected the request (code: ...)`) instead of a generic rejection, so the actual cause is diagnosable; the upstream `message` is still not echoed (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
-- Fixed Devin Free sign-in leaving no selectable models: discovery requests the Devin CLI catalog and lists enabled reasoning levels, such as SWE-2 Flash Medium. A reply without any selectors no longer replaces the cached catalog.
-
-### Changed
-
-- The `devin` provider now reads the signed-in account's model catalog and quota snapshot through two read-only Devin Connect RPCs. `--list-models --refresh` and availability refreshes narrow the offered models to selectors the plan can name, drop thinking tiers the plan cannot use, and add a per-model `quota` annotation (`plan`, credit rate, quota reset times). A probe failure keeps the last-known catalog; no catalog yet keeps the packaged list (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
-
-### Added
-
-- Added the `devin` model provider. Run `nanopi auth login --provider devin` to authorize in the browser and finish through a local callback, then select a model such as `devin/swe-2`. Requests use Devin CLI-compatible headers and the unofficial Connect transport, without a gateway or a CLI subprocess. Credentials from the earlier dashboard flow require re-login (issue [#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
-
-### Changed
-
-- Subscription OAuth logins (Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, Sign in with ChatGPT) now complete through the local OAuth callback only: the manual "paste the redirect URL here" step is removed. After authorization succeeds in the browser, nanopi exchanges the code, saves the credential, and reports the login as complete without asking for further input. Anthropic copy-code login is unchanged (issue [#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
-- The Antigravity catalog now tracks the Antigravity CLI's own model list instead of the previous generation: Gemini 4 Neon and Carbon, Gemini 3.8 Flash and the Claude 5.5 pair join it, and every model carries the thinking levels the CLI's selector accepts, so `/model` no longer offers a level the backend has no value for. Gemini 4 uses the CLI's 512K checkpointer watermark, `gpt-oss-120b` reports 16K output and text-only input, and the Antigravity client version is 2.24.0 (issue [#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
+- Applied Groq's supported thinking levels to `qwen/qwen3.8-27b` instead of its retired Qwen predecessor ([#919](https://cnb.cool/shinytale/agent/nanopi/-/issues/919))
+- Baseten GLM-5.2, GLM-5.3, and GLM-5.3-Fast are listed as text-only and use their supported thinking levels ([#913](https://cnb.cool/shinytale/agent/nanopi/-/issues/913))
+- Context estimates count literal tokenizer markers such as `<|endoftext|>` as text instead of throwing ([#992](https://cnb.cool/shinytale/agent/nanopi/-/issues/992))
+- Devin Connect validates stream frames, stops waiting on abort, and preserves reported usage and tool errors ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Devin Connect rejects unsupported tool choices instead of silently treating them as `auto` ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
+- Devin Connect reports unrecognized upstream error codes instead of a generic rejection, without echoing the upstream message ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Fixed Devin Free sign-in leaving no selectable models. Discovery uses the Devin CLI catalog and lists enabled reasoning levels such as SWE-2 Flash Medium. A response without any selectors does not replace the cached catalog.
 
 ## [20261128]
 

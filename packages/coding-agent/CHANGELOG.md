@@ -2,46 +2,78 @@
 
 ## [Unreleased]
 
-### Changed
-
-- `--list-models` now shows a `quota` column with the subscription plan and per-model credit rate for Devin models, or `-` when the provider reports no quota (issue [#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
-
 ### Added
 
-- Added `/usage`, a read-only subscription quota report for Grok Build, OpenAI, Anthropic, OpenCode Go, Antigravity, and Devin CLI (issue [#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
+- Added [`/usage`](docs/slash-commands.md#sessions-and-context), a read-only subscription report for Grok Build, OpenAI Codex, Anthropic, OpenCode Go, Antigravity, and Devin CLI. Grok Build shows monthly and, when available, on-demand usage ([#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
+- Added the `devin` provider for SWE models. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Codex sessions signed in with Codex OAuth can use [`generate_image`](docs/models.md#use-image-models) with their subscription. The hosted image tool uses the selected Codex chat model ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
 - The webui shows live subagent jobs and their final reports: progress snapshots ride the turn stream, delivered reports are kept as transcript rows, and a reloaded session still shows them (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
-- Added `modules.disabled` in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
-- Added `/subagents`, which opens the read-only subagent command center in interactive sessions (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
+- Added [`modules.disabled`](docs/settings.md#modules) in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
+- Added [`/subagents`](src/modules/pi-ui/README.md#subagent-viewer) to open the read-only task viewer in the terminal. Down also opens it from an empty, focused editor ([#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
-- Added `debian/` packaging and `scripts/build-deb.mjs`: release builds (`build-binaries.yml`) and nightly builds (`nightly.yml`) now package `nanopi_<version>_all.deb` (`Architecture: all`, depending on `nodejs (>= 24)`) and publish it alongside `SHA256SUMS` to GitHub Releases and AtomGit
+- Release and nightly builds include an architecture-independent [Debian package](docs/quickstart.md#1-install-nanopi) for systems with Node.js 24 or newer
 
 ### Changed
 
-- Subagent previews use a Claude-style background-task list and read-only detail view. Running jobs have independent progress trees with recent tool activity and available usage counters; open details refresh as jobs progress, and Esc returns to the task list
-- After compaction, persisted sessions load large replaced message bodies from the existing transcript on demand rather than keeping them all in memory
-- Compaction summaries show a bounded recall index; `recall_context` can page older regions. `recall_tool_result` reads smaller pages by default and accepts a byte limit
+- Devin model and thinking-level choices follow the signed-in account's plan. `--list-models` includes a `quota` column with the plan and per-model credit rate when available. A failed refresh keeps the last-known catalog or falls back to the packaged list ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, and Sign in with ChatGPT complete OAuth through a local callback instead of asking for a pasted redirect URL. Anthropic copy-code login is unchanged ([#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
+- The Antigravity catalog adds Gemini 4 Neon and Carbon, Gemini 3.8 Flash, and the Claude 5.5 pair, and offers only thinking levels accepted by the Antigravity CLI. The default is `gemini-4-neon` ([#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
+- The terminal and webui login lists show one OpenAI OAuth choice, Sign in with ChatGPT. Credentials stay separate; `nanopi auth login --provider openai-codex` still starts the Codex flow ([#970](https://cnb.cool/shinytale/agent/nanopi/-/issues/970))
+- Qwen Token Plan offers the `low` thinking level advertised for DeepSeek V4 Flash (`deepseek-v4-flash-0731`) and Pro (`deepseek-v4-pro-0813`) ([#915](https://cnb.cool/shinytale/agent/nanopi/-/issues/915))
+- The terminal subagent viewer shows a live background task list and a scrollable, read-only job report. Running jobs have separate progress trees with recent tool activity and available usage counters ([#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
+- The webui usage summary shows a clickable context breakdown below the composer, before cumulative token, cache, and cost totals ([#939](https://cnb.cool/shinytale/agent/nanopi/-/issues/939))
+- The webui model picker groups subscription models and models from `models.json` in separate collapsible lists ([#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
+- The webui receives context and usage totals after each turn without downloading the full transcript again ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Persisted sessions load large message bodies that compaction replaced from the transcript on demand rather than keeping them all in memory ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Compaction shows a bounded index of replaced history; `recall_context` can [page older regions](docs/compaction.md#recalling-replaced-history). `recall_tool_result` reads UTF-8-safe 8 KiB pages by default and accepts `maxBytes` up to 50 KiB ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Shift+Backspace and Shift+Delete are configurable editor bindings and delete in terminal input fields by default (upstream `8dfd53c83`)
+- Updated the runtime `cross-spawn` dependency to 8.0.0 ([#918](https://cnb.cool/shinytale/agent/nanopi/-/issues/918))
+- Updated `undici` to `8.14.0` ([#61](https://github.com/TheAperLab/nanopi/pull/61) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated `brace-expansion` to `5.1.2` ([#67](https://github.com/TheAperLab/nanopi/pull/67) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated `minimatch` to `11.0.10` and the terminal and webui Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
 
 ### Fixed
 
 - A custom `--session-dir` is now carried through `/new`, `/fork`, resume, and import, so a session started with an explicit directory keeps writing new transcripts there (issue [#1000](https://cnb.cool/shinytale/agent/nanopi/-/issues/1000))
+- Forks from compacted sessions read inherited message bodies from the new transcript after the first save, even if the source transcript is removed ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Key Facts and region recalls return the original text, and updating the recall index after compaction does not ask the model to summarize again ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Compaction no longer fails when a tool call has no recorded result. Calls and results that are both present still stay together across the compaction boundary ([#946](https://cnb.cool/shinytale/agent/nanopi/-/issues/946))
+- Context estimates count literal tokenizer markers such as `<|endoftext|>` as text, so saved sessions containing them can be resumed ([#992](https://cnb.cool/shinytale/agent/nanopi/-/issues/992))
+- Concurrent SDK `prompt()` calls no longer start overlapping runs during auth checks. A later prompt queues with `steer` or `followUp` if requested, or gets a busy error (upstream `c0b022eb1`)
+- `/tree` branch summaries include the selected user or custom message when moving it out of context and back into the editor, including at the root (upstream `12a7ca7ee`)
 - `auth print-api-key` and `auth print-bearer-token` now resolve `--model` without `--provider` when the key comes from an environment variable or `models.json`, instead of reporting `Model "..." not found` (upstream `e1efbcd64`)
 - Loaded skills no longer keep their whole `SKILL.md` in memory: `name` and `description` are copied out of the frontmatter strings, so each live session stops holding one copy per skill file (upstream `fad055892`)
-- `/tree` search now accepts shifted printable keys sent as Kitty CSI-u or xterm `modifyOtherKeys` sequences, so typing uppercase letters and punctuation filters the tree (upstream `84eddd7bb`)
-- Subagent children no longer write their task brief into `~/.nanopi/agent/sessions` on every exit. A nanopi child runs with `--no-session` unless it owns a concrete session id to resume, so neither a persisted nor an ephemeral parent leaves an orphan transcript behind (issue [#993](https://cnb.cool/shinytale/agent/nanopi/-/issues/993))
+- Prefilled terminal inputs place the cursor at the end. Replacing an input value counts as one undo step and ends the current typing, kill, or yank operation (upstream `35b9817da`, `1baa42441`)
+- `@` file autocomplete treats queries starting with `-` as filename patterns rather than `fd` options (upstream `4c13cc004`)
+- Terminal input fields and `/tree` search accept shifted letters and punctuation sent as xterm `modifyOtherKeys` sequences. `/tree` search also accepts Kitty CSI-u keys, and shifted deletion keys no longer insert control characters (upstream `84eddd7bb`)
+- The terminal uses 256 colors under GNU Screen instead of trusting an inherited truecolor setting. `NANOPI_TRUE_COLOR=1` still forces truecolor (upstream `d87e3273f`)
+- Markdown blockquotes keep their color after list bullets and around nested HTML or LaTeX blocks (upstream `be59c5cff`)
+- Enter and Alt+Enter accept and submit a visible ghost suggestion, including when queuing a follow-up ([#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
+- The subagent viewer no longer takes Down away from dialogs over an empty editor. Terminal input handlers can check `isEditorFocused()` before claiming navigation keys ([#964](https://cnb.cool/shinytale/agent/nanopi/-/issues/964))
+- Nanopi subagent children run with `--no-session` unless resuming a specific session, so a child does not leave its brief in a stray transcript regardless of the parent's session policy ([#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953), [#993](https://cnb.cool/shinytale/agent/nanopi/-/issues/993))
 - `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
-- Subagent children now inherit the parent session policy: an ephemeral parent (RPC/JSON/NPC `--no-session`) no longer leaves orphan session files in `~/.nanopi/agent/sessions` (issue [#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953))
-- Alt+Enter follow-up now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
+- Permission checks cover subagent calls and LSP edits that write changes, including in the webui. Read-only LSP previews do not require approval ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
+- “Let the AI decide” sends its permission rules as a system prompt. Starting with `--yolo` or using `/plan` no longer calls actions on an uninitialized or unloaded module ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 - Fixed the webui refusing the first turn of a new session with `session ... not found`. The agent now recognizes the active in-memory session before looking for its transcript on disk (issue [#936](https://cnb.cool/shinytale/agent/nanopi/-/issues/936))
+- The webui refreshes context usage after replies and estimates it for saved sessions when their recorded model is available
 - Finished exploration calls (`read`, `ls`, `grep`, `find`) no longer replay history rows at the start of the next prompt. Each call already has an inline tool row; the replay put a block of purple `Read …` / `List …` lines between the user message and the agent answer (issue [#931](https://cnb.cool/shinytale/agent/nanopi/-/issues/931))
 - Fixed the webui model list showing only `github-copilot/auto` instead of the signed-in subscription catalog. Generated chat models carry `type: "chat"`, which the webui list merge mistakenly treated as a non-chat model and dropped (issue [#929](https://cnb.cool/shinytale/agent/nanopi/-/issues/929))
-- The subagent viewer now shows Codex-style task rows and a detail pane, wraps long report lines, and opens the selected job as a scrollable transcript; `Down` opens it from an empty editor as before (issue [#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Fixed Sign in with ChatGPT from the webui failing with a missing device ID. The browser login now reads the installation UUID from the global settings, as the CLI and TUI already do (issue [#925](https://cnb.cool/shinytale/agent/nanopi/-/issues/925))
 - TUI now shows plan steps only on the Working line; the duplicate todo widget above the editor is cleared on every refresh (issue [#930](https://cnb.cool/shinytale/agent/nanopi/-/issues/930))
 - pi-fake-opencode no longer reports the build host as the OpenCode client's environment. The injected `<env>` block is built from a per-request snapshot of the session (working directory, workspace root, platform, git repository) and writes `unknown` for anything the session does not state, and the official `shell`/`bash` tool description now names the client's own shell rather than always claiming Linux. Anthropic requests on the `/inference` lanes carry the CLI's single `anthropic-beta` flag instead of the AI SDK's derived set (issue [#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
-- Fixed `/usage` sending Sign in with ChatGPT credentials to the Codex usage endpoint. The Codex row uses Codex OAuth and suggests `nanopi auth login --provider openai-codex` when no Codex OAuth token is available. The separate ChatGPT row links to ChatGPT's Usage settings when a ChatGPT OAuth login is saved.
-- Key Facts and region recalls return the original text, and compaction's rewrite pass does not ask the model to summarize again
-- Running different single-file builds no longer replaces their peers' cached package assets
+- `/usage` opens a scrollable terminal dialog and cancels pending checks when closed or when the host aborts. The Codex row checks only Codex OAuth credentials; the separate ChatGPT row points signed-in users to ChatGPT's Usage settings ([#73](https://github.com/TheAperLab/nanopi/pull/73) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- `nanopi auth login` keeps numbered selections and treats Ctrl+C or closing stdin before an answer as cancellation ([#73](https://github.com/TheAperLab/nanopi/pull/73) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Devin requests stop waiting on abort and preserve reported usage and tool errors ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Devin shows unrecognized upstream error codes instead of a generic rejection ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Devin Free model discovery lists enabled levels such as SWE-2 Flash Medium and keeps the cached catalog if a refresh returns no selectors
+- Retry Bedrock throttling, Google's `MALFORMED_RESPONSE` stop, and gateway errors reported as `upstream SSE stream failed` (upstream `84975815b`, `db5ee1b18`, `e67240c1f`)
+- OpenCode Go's `decoded body exceeds N bytes` error triggers compaction instead of failing the turn (upstream `e2e8a4fb2`)
+- Google thought signatures encoded with URL-safe base64 survive replay (upstream `5531da4d6`)
+- Groq tool calls with omitted optional arguments no longer fail because of unsupported strict schemas (upstream `4240517b5`)
+- Groq's Qwen3.8-27B model uses the thinking-level choices configured for its family ([#919](https://cnb.cool/shinytale/agent/nanopi/-/issues/919))
+- Baseten GLM-5.2, GLM-5.3, and GLM-5.3-Fast appear as text-only with their supported thinking levels ([#913](https://cnb.cool/shinytale/agent/nanopi/-/issues/913))
+- Running different single-file builds no longer replaces their peers' cached package assets ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 
 ## [20261128]
 

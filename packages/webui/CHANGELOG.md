@@ -4,18 +4,22 @@
 
 ### Added
 
-- Subagent jobs now have a live card above the composer, and their reports render as transcript rows with status, scope, recent activity, brief, and report (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
-
-### Fixed
-
-- Context usage refreshes after a reply without reloading the page; historical sessions also report an estimate when their recorded model is available
-- Opening an existing session shows its thinking blocks again, and a tab reopened while a turn is running now follows that turn live instead of looking stopped and refusing to send (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
+- A live card above the composer shows subagent status and recent activity. Delivered reports appear in the transcript and stay visible after reload ([#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
 
 ### Changed
 
-- The usage summary below the composer puts clickable used/window context before cumulative tokens, cache rate and cost; its breakdown opens above the line without moving the todo card
-- The chat stream sends settled context and usage totals without downloading the full session again
+- The usage summary below the composer puts clickable used/window context before cumulative tokens, cache rate and cost; its breakdown opens above the line without moving the todo card ([#939](https://cnb.cool/shinytale/agent/nanopi/-/issues/939))
+- The chat stream sends context and usage totals after each turn without downloading the full session again ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - The model sheet splits models into `订阅模型` and `自定义模型`, each collapsible, so models added in `models.json` are no longer mixed with the subscription catalog (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
+- Updated `lucide-react` to `1.84.0` ([#65](https://github.com/TheAperLab/nanopi/pull/65) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated the Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated `tailwind-merge` to `3.7.2` ([#70](https://github.com/TheAperLab/nanopi/pull/70) by [@renovate[bot]](https://github.com/apps/renovate))
+
+### Fixed
+
+- The browser permission prompt covers subagent calls and LSP edits that apply changes when approval is required. Read-only LSP previews do not prompt ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
+- Context usage refreshes after a reply without reloading the page; historical sessions also report an estimate when their recorded model is available
+- Opening an existing session shows its thinking blocks again, and a tab reopened while a turn is running now follows that turn live instead of looking stopped and refusing to send (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
 
 ## [20261128]
 
